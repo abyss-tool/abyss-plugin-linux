@@ -26,6 +26,19 @@ interface ILinuxSession {
 
     PtyHandleData openPty(int cols, int rows, in SessionGrantData grant);
 
+    /**
+     * v1 增补（向后兼容，DC-101 §5）：PTY 主侧以 ParcelFileDescriptor 回传。
+     * PtyHandleData.fd 是 Int，无法跨进程传递 —— 消费方（宿主终端）需要直接
+     * 读写主侧 fd 才能获得逐键响应，故主侧 fd 经 PFD 传递；ptyId 语义同上。
+     */
+    ParcelFileDescriptor openPtyFd(int cols, int rows, in SessionGrantData grant);
+
+    /** v1 增补：PTY 窗口尺寸同步（TIOCSWINSZ，SIGWINCH 送达前台进程组）。 */
+    void resizePty(String ptyId, int cols, int rows, in SessionGrantData grant);
+
+    /** v1 增补：关闭 PTY 并回收其进程组（终端页面退出时调用）。 */
+    void closePty(String ptyId, in SessionGrantData grant);
+
     /** 工作区文件写入（relativePath 白名单 + canonical 断言）。 */
     void writeFile(String relativePath, in ParcelFileDescriptor pfd, in SessionGrantData grant);
 
