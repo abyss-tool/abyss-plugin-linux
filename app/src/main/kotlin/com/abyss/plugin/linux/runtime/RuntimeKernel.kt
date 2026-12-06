@@ -37,6 +37,12 @@ internal class RuntimeKernel private constructor(private val app: Application) {
 
     @Volatile
     var mirror: ApkMirror = ApkMirror.OFFICIAL
+        // 镜像一旦变更就改写已安装根文件系统的 apk 源。原先的同名函数 setMirror 与属性 setter
+        // 在 JVM 层签名相同（编译期冲突），因此把动作并入属性的 setter。
+        set(value) {
+            field = value
+            installer.applyRepositories(ApkMirror.repositoriesFile(value))
+        }
 
     /** 自检时优先使用 Shizuku（默认先试应用沙箱）。 */
     @Volatile
