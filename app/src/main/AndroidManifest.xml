@@ -9,10 +9,22 @@
     <application
         android:label="Linux 运行环境">
 
+        <!-- 面板入口：状态 / 终端 / 关于（Material 3） -->
+        <activity
+            android:name=".ui.MainActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
         <!-- LinuxRuntimeService（ARC-100 §4 / LIN-004）：
-             exported 为跨 APK 绑定所必需；onBind 一律校验调用方与
-             SessionGrant —— 无合法凭证直接返回 null（ARC-102 §4 纪律）。
-             动作串与宿主 PluginContract.ACTION_LINUX_RUNTIME 对齐。 -->
+             exported 为跨 APK 绑定所必需；onBind 一律校验 action 与调用方，
+             openSession 另需宿主签发的 SessionGrant —— 无合法凭证直接拒绝
+             （ARC-102 §4 纪律）。动作串与宿主 PluginContract.ACTION_LINUX_RUNTIME 对齐。 -->
         <service
             android:name=".LinuxRuntimeService"
             android:exported="true">

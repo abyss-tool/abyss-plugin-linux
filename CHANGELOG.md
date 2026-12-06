@@ -2,6 +2,20 @@
 
 > 遵循「一版一条」纪律：每个发布版本一个 `## v*` 条目。
 
+## v0.4.0（2026-12-06）
+
+**M1 运行链路打通：随包载荷 → 宿主自检 → 可用会话 → 面板终端**（HOST_API v2，能力 id 仍为 `linux-runtime-v1`）。
+
+- **随包载荷**：PRoot 引擎（版本见 `assets/engine/VERSION`）与 Alpine 3.22.8 aarch64 根文件系统直接打进 APK（`assets/engine/proot`、`assets/rootfs/alpine-minirootfs-3.22.8-aarch64.tar.gz`）。首次启动由 `TarExtractor` 安全解包：条目数与总字节上限、路径穿越与软链逃逸拒绝、稀疏文件拒绝、设备与管道文件跳过；整包 sha256 逐字节校验通过后才落盘。
+- **双执行宿主**：应用沙箱优先（原生助手 `libabyss_linux_pty` 提供 PTY 与管道派生）；沙箱内 ptrace 被 ROM 拦截时改由 Shizuku 用户服务（uid 2000）在 `/data/local/tmp/abyss-linux` 部署同一份载荷并代为派生进程。两条路径的结论由 `EngineProbe` 给出带错误码的人话提示，不再把失败吞成「运行时不可用」。
+- **会话实现**：`LinuxSessionImpl` 落地 `exec` / `openPtyFd` / `resizePty` / `closePty` / `writeFile` / `readFile`；每个入口都重新校验 grant 与调用方身份（driver 包名 + 签名摘要 + 会话钉扎）；同一会话 exec 串行，并发请求返回 `E_CONCURRENT_LIMIT`；状态变化经回调通知；关闭时整组终止进程并回收工作区（可设置为保留）。
+- **运行时入口**：`LinuxRuntimeService` 改为前台服务，只响应 `com.abyss.tools.plugin.action.LINUX_RUNTIME`；`openSession` 仅对深渊工具主壳开放，且必须携带宿主签发的 grant，grant 中的调用方即会话的 driver。
+- **Material 3 面板**：状态 / 终端 / 关于三个页签——内置组件状态、执行宿主与自检结论、Shizuku 授权、apk 镜像源切换（官方 / 清华 TUNA / 中科大 / 阿里云）、「优先使用 Shizuku」与「保留会话工作区」开关，以及一个直接读写 PTY 的交互终端（发送命令、Ctrl-C、清屏、重连）。
+- **契约**：`ILinuxSession` 去掉 `openPty()`，改为直接返回 `ParcelFileDescriptor` 的 `openPtyFd(cols, rows, grant)`，其余方法签名不变。
+- **CI**：APK 载荷清单检查同时接受 `.tar` 与 `.tar.gz` 形态的根文件系统条目。
+
+> 说明：QEMU 完整系统域仍是声明能力；本版本打开 QEMU 会话会返回 `E_VM_TCG_UNAVAILABLE`，请使用 PRoot 用户态域。设备上的实际运行表现（ptrace 策略、Shizuku 授权、PTY）需在真机验证，CI 只覆盖编译与 JVM 单元测试。
+
 ## v0.2.0（2026-11-22）
 
 **M0 契约与骨架首版落地**（HOST_API v2）。

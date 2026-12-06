@@ -1,0 +1,90 @@
+package com.abyss.plugin.linux.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+
+/**
+ * 自带终端：会话由插件自己作 driver 打开，PTY 主端直接在这里读写。
+ * 当前宿主不支持 PTY（Shizuku 身份）时只显示提示。
+ */
+@Composable
+fun TerminalTab(controller: DashboardController) {
+    LaunchedEffect(Unit) {
+        if (!controller.terminalReady && !controller.busy) controller.startTerminal()
+    }
+    var input by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("交互终端（PRoot · Alpine）", style = MaterialTheme.typography.titleMedium)
+        HorizontalDivider()
+        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            Text(
+                text = controller.terminalText.ifEmpty { "终端未就绪" },
+                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (!controller.terminalReady) {
+                CircularProgressIndicator(Modifier.align(Alignment.Center))
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                modifier = Modifier.weight(1f),
+                label = { Text("输入命令后回车") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(
+                    onSend = {
+                        controller.sendCommand(input)
+                        input = ""
+                    },
+                ),
+            )
+            Button(
+                onClick = {
+                    controller.sendCommand(input)
+                    input = ""
+                },
+                enabled = controller.terminalReady,
+            ) { Text("发送") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { controller.sendInterrupt() }, enabled = controller.terminalReady) { Text("Ctrl-C") }
+            OutlinedButton(onClick = { controller.clearTerminal() }) { Text("清屏") }
+            OutlinedButton(onClick = { controller.startTerminal() }, enabled = !controller.busy) { Text("重连") }
+        }
+    }
+}
