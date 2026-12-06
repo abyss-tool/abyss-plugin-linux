@@ -117,11 +117,6 @@ android {
         }
     }
 
-    androidResources {
-        // 根文件系统已是 gzip 压缩流，APK 内不再二次 deflate（省安装期 CPU，
-        // 体积不变）。
-        noCompress += "gz"
-    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
