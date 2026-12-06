@@ -128,10 +128,11 @@ elif command -v strip >/dev/null 2>&1 && [[ "$ARCH" == "aarch64" ]]; then
   strip "$PROOT_BIN"
 fi
 if command -v qemu-aarch64 >/dev/null 2>&1; then
-  # --version 首行是 ASCII 字符画横幅（不含 "proot" 字样），故取前 4 行合并后判定。
+  # --version 输出 = ASCII 字符画横幅 + 版本串（如 "v5.5.0-25dc6a31"），不含
+  # "proot" 字样 —— 故取前 4 行合并后按 tag 版本串判定可执行。
   PROOT_VERSION_OUT="$(qemu-aarch64 "$PROOT_BIN" --version 2>&1 | head -n 4 | tr '\n' ' ' || true)"
   log "qemu 实跑：$PROOT_VERSION_OUT"
-  grep -qi "proot" <<<"$PROOT_VERSION_OUT" || { echo "::error::proot --version 在 qemu 下无输出" >&2; exit 1; }
+  grep -q "${PROOT_TAG#v}" <<<"$PROOT_VERSION_OUT" || { echo "::error::proot --version 在 qemu 下无版本串输出" >&2; exit 1; }
 elif [[ "${CI:-}" == "true" ]]; then
   echo "::error::CI 上缺少 qemu-aarch64，无法验证引擎可执行" >&2
   exit 1
