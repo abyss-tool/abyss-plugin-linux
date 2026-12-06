@@ -179,7 +179,8 @@ internal class LinuxSessionImpl(
         setState(SessionState.CLOSING)
         ptys.keys.toList().forEach { closePtyEntry(it) }
         setState(SessionState.CLOSED)
-        if (callbacks.beginBroadcast()) {
+        // beginBroadcast() 返回本次广播的回调个数；没有注册回调时不进入广播。
+        if (callbacks.beginBroadcast() > 0) {
             try {
                 val count = callbacks.registeredCallbackCount
                 for (index in 0 until count) {
@@ -254,7 +255,8 @@ internal class LinuxSessionImpl(
 
     private fun setState(next: SessionState) {
         state.set(next)
-        if (callbacks.beginBroadcast()) {
+        // beginBroadcast() 返回本次广播的回调个数；没有注册回调时不进入广播。
+        if (callbacks.beginBroadcast() > 0) {
             try {
                 val count = callbacks.registeredCallbackCount
                 for (index in 0 until count) {
