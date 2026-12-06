@@ -1,0 +1,397 @@
+package com.abyss.plugin.linux.ui
+
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.abyss.plugin.linux.asset.ApkMirror
+import com.abyss.plugin.linux.asset.BundledAssets
+import com.abyss.plugin.linux.probe.EngineProbe
+import com.abyss.plugin.linux.runtime.RuntimeKernel
+import com.abyss.plugin.linux.runtime.api.RuntimeInfo
+import com.abyss.plugin.linux.runtime.api.ShizukuAuthState
+
+/** 面板入口：状态 / 终端 / 关于三个页签。 */
+class MainActivity : ComponentActivity() {
+
+    private val frame = mutableIntStateOf(0)
+    private lateinit var controller: DashboardController
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        controller = DashboardController(RuntimeKernel.get(this)) { frame.intValue++ }
+        setContent {
+            AbyssTheme {
+                Dashboard(controller, frame.intValue)
+            }
+        }
+        controller.prepare()
+    }
+
+    override fun onDestroy() {
+        controller.close()
+        super.onDestroy()
+    }
+}
+
+private enum class DashTab(val index: Int, val label: String, val icon: ImageVector) {
+    STATUS(0, "状态", Icons.Filled.Home),
+    TERMINAL(1, "终端", Icons.Filled.Build),
+    ABOUT(2, "关于", Icons.Filled.Info),
+}
+
+@Composable
+fun AbyssTheme(content: @Composable () -> Unit) {
+    val dark = isSystemInDarkTheme()
+    val context = LocalContext.current
+    val scheme = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        dark -> darkColorScheme(primary = Color(0xFFB9C7FF), secondary = Color(0xFF545F70))
+        else -> lightColorScheme(primary = Color(0xFF3450B4), secondary = Color(0xFF575E71))
+    }
+    MaterialTheme(colorScheme = scheme, content = content)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun Dashboard(controller: DashboardController, frame: Int) {
+    val tab = remember { mutableIntStateOf(0) }
+    val snackbar = remember { SnackbarHostState() }
+    var showMirrorDialog by remember { mutableStateOf(false) }
+    val shownMessage = remember { mutableStateOf("") }
+
+    LaunchedEffect(frame) {
+        val current = controller.message
+        if (current.isNotEmpty() && current != shownMessage.value) {
+            shownMessage.value = current
+            snackbar.showSnackbar(current)
+            controller.clearMessage()
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Linux 运行环境") },
+                actions = {
+                    IconButton(onClick = { controller.reprobe() }, enabled = !controller.busy) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "重新自检")
+                    }
+                    if (controller.busy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp).padding(end = 12.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                DashTab.entries.forEach { item ->
+                    NavigationBarItem(
+                        selected = tab.intValue == item.index,
+                        onClick = { tab.intValue = item.index },
+                        icon = { Icon(item.icon, contentDescription = item.label) },
+                        label = { Text(item.label) },
+                    )
+                }
+            }
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
+    ) { padding ->
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            when (tab.intValue) {
+                DashTab.TERMINAL.index -> TerminalTab(controller)
+                DashTab.ABOUT.index -> AboutTab(controller.info)
+                else -> StatusTab(controller, onMirrorClick = { showMirrorDialog = true })
+            }
+        }
+    }
+
+    if (showMirrorDialog) {
+        AlertDialog(
+            onDismissRequest = { showMirrorDialog = false },
+            title = { Text("apk 镜像源") },
+            text = {
+                Column {
+                    ApkMirror.entries.forEach { option ->
+                        ListItem(
+                            leadingContent = {
+                                RadioButton(
+                                    selected = controller.mirror == option,
+                                    onClick = {
+                                        controller.setMirror(option)
+                                        showMirrorDialog = false
+                                    },
+                                )
+                            },
+                            headlineContent = { Text(option.label) },
+                            supportingContent = { Text(option.baseUrl) },
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text("切换后会重写容器内的 /etc/apk/repositories，下次安装软件包时生效。")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMirrorDialog = false }) { Text("关闭") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun StatusTab(controller: DashboardController, onMirrorClick: () -> Unit) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item { PayloadCard(controller) }
+        item { HostCard(controller) }
+        item { DomainCard(controller.info) }
+        item { ShizukuCard(controller) }
+        item { SettingsCard(controller, onMirrorClick) }
+    }
+}
+
+@Composable
+private fun PayloadCard(controller: DashboardController) {
+    val info = controller.info
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("内置组件", style = MaterialTheme.typography.titleMedium)
+            ListItem(
+                leadingContent = { Icon(Icons.Filled.Build, contentDescription = null) },
+                headlineContent = { Text("PRoot 引擎 ${BundledAssets.ENGINE_VERSION}") },
+                supportingContent = {
+                    Text(if (info.engineVersions.containsKey(BundledAssets.ENGINE_NAME)) "已随包安装" else "尚未安装")
+                },
+                trailingContent = {
+                    StateBadge(ok = info.engineVersions.isNotEmpty(), okText = "就绪", badText = "缺失")
+                },
+            )
+            ListItem(
+                leadingContent = { Icon(Icons.Filled.Home, contentDescription = null) },
+                headlineContent = { Text("Alpine 根文件系统 ${BundledAssets.ROOTFS_VERSION}") },
+                supportingContent = { Text("架构 aarch64 · 随 APK 分发，首次启动解包") },
+                trailingContent = { StateBadge(ok = info.assetsReady, okText = "就绪", badText = "安装中") },
+            )
+            LinearProgressIndicator(
+                progress = { if (info.assetsReady) 1f else 0.35f },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { controller.prepare() }, enabled = !controller.busy) { Text("安装 / 校验") }
+                OutlinedButton(onClick = { controller.refresh() }) { Text("刷新状态") }
+            }
+        }
+    }
+}
+
+/** 纯展示的状态标记：只读信息没有可触发的动作，因此不用带 onClick 的交互组件。 */
+@Composable
+private fun StateBadge(ok: Boolean, okText: String, badText: String) {
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = if (ok) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.errorContainer,
+        contentColor = if (ok) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        } else {
+            MaterialTheme.colorScheme.onErrorContainer
+        },
+    ) {
+        Text(
+            text = if (ok) okText else badText,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            style = MaterialTheme.typography.labelMedium,
+        )
+    }
+}
+
+@Composable
+private fun HostCard(controller: DashboardController) {
+    val decision = controller.decision
+    val label = when (decision?.level) {
+        EngineProbe.Level.SANDBOX -> "应用沙箱"
+        EngineProbe.Level.SHELL -> "Shizuku"
+        EngineProbe.Level.BLOCKED -> "受阻"
+        null -> "未自检"
+    }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        ListItem(
+            leadingContent = { Icon(Icons.Filled.Build, contentDescription = null) },
+            headlineContent = { Text("执行宿主 · $label") },
+            supportingContent = {
+                Text(decision?.humanMessage ?: "尚未完成自检：点击右上角刷新或「安装 / 校验」开始")
+            },
+            trailingContent = {
+                AssistChip(onClick = { controller.reprobe() }, label = { Text("重新自检") }, enabled = !controller.busy)
+            },
+        )
+    }
+}
+
+@Composable
+private fun DomainCard(info: RuntimeInfo) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("执行域", style = MaterialTheme.typography.titleMedium)
+            info.domains.forEach { domain ->
+                ListItem(
+                    leadingContent = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                    headlineContent = { Text(domain.id.name) },
+                    supportingContent = {
+                        val features = domain.features.joinToString(" · ") { it.id }
+                        Text(
+                            if (features.isEmpty()) "完整系统域 · 预留，当前版本不可用" else "用户态域 · $features",
+                        )
+                    },
+                )
+            }
+            HorizontalDivider()
+            Text("HOST_API ${info.hostApi} · 插件版本 ${info.pluginVersion}", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun ShizukuCard(controller: DashboardController) {
+    val state = controller.info.shizukuState
+    val label = when (state) {
+        ShizukuAuthState.NOT_INSTALLED -> "未安装"
+        ShizukuAuthState.NOT_RUNNING -> "未运行"
+        ShizukuAuthState.NOT_GRANTED -> "未授权"
+        else -> "已授权"
+    }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        ListItem(
+            leadingContent = { Icon(Icons.Filled.Lock, contentDescription = null) },
+            headlineContent = { Text("Shizuku · $label") },
+            supportingContent = {
+                Text("仅在应用沙箱内无法使用 ptrace 时启用；届时由 Shizuku 的 ADB shell 身份代为运行")
+            },
+            trailingContent = {
+                TextButton(onClick = { controller.requestShizuku() }, enabled = state != ShizukuAuthState.NOT_INSTALLED) {
+                    Text("授权")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SettingsCard(controller: DashboardController, onMirrorClick: () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("设置", style = MaterialTheme.typography.titleMedium)
+            ListItem(
+                leadingContent = { Icon(Icons.Filled.Home, contentDescription = null) },
+                headlineContent = { Text("apk 镜像源") },
+                supportingContent = { Text(controller.mirror.label) },
+                trailingContent = { TextButton(onClick = onMirrorClick) { Text("切换") } },
+            )
+            ListItem(
+                headlineContent = { Text("优先使用 Shizuku") },
+                supportingContent = { Text("沙箱自检通过时也改走 ADB shell 身份（不支持交互终端）") },
+                trailingContent = {
+                    Switch(checked = controller.preferShell, onCheckedChange = { controller.setPreferShell(it) })
+                },
+            )
+            HorizontalDivider()
+            ListItem(
+                headlineContent = { Text("保留会话工作区") },
+                supportingContent = { Text("会话关闭后不删除 /workspace 内的文件，便于多次构建复用") },
+                trailingContent = {
+                    Switch(checked = controller.keepWorkspace, onCheckedChange = { controller.setKeepWorkspace(it) })
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun AboutTab(info: RuntimeInfo) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Linux 运行环境", style = MaterialTheme.typography.headlineSmall)
+                    Text("为其他插件提供 PRoot 用户态 Linux 会话：命令执行、交互终端、文件读写与软件包安装。")
+                    Spacer(Modifier.height(4.dp))
+                    Text("插件版本 ${info.pluginVersion} · HOST_API ${info.hostApi}")
+                    Text("PRoot ${BundledAssets.ENGINE_VERSION}（GPL-2.0-or-later）")
+                    Text("Alpine 根文件系统 ${BundledAssets.ROOTFS_VERSION}（各软件包沿用上游许可）")
+                    Text("终端与进程派生助手 libabyss_linux_pty（随本插件，Apache-2.0）")
+                }
+            }
+        }
+    }
+}

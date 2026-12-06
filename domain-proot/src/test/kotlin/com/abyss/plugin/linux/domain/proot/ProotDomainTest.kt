@@ -5,48 +5,67 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/** PRoot 域启动编排（LIN-001 §2.2 / argv 数组纪律）。 */
 class ProotDomainTest {
 
+    private val engine = "/data/user/0/com.abyss.plugin.linux/files/engine/proot"
+    private val rootfs = "/data/user/0/com.abyss.plugin.linux/files/domains/proot/rootfs"
+
     @Test
-    fun `启动 argv 组装（无 shell 拼接）`() {
+    fun `启动 argv 以真实引擎路径开头且无 shell 拼接`() {
         val argv = ProotDomain.launchArgv(
-            rootfsPath = "/data/user/0/com.abyss.plugin.linux/files/runtime/domains/alpine-rootfs",
+            enginePath = engine,
+            rootfsPath = rootfs,
             cwd = "/workspace/build-1000",
-            binds = listOf(ProotDomain.Bind("/data/cache", "/cache")),
+            binds = listOf(ProotDomain.Bind("/data/user/0/com.abyss.plugin.linux/files/work/s-1", "/workspace")),
             command = listOf("apk", "--version"),
         )
-        assertEquals("proot", argv.first())
-        assertTrue(argv.contains("-R"))
+        assertEquals(engine, argv.first())
+        assertEquals(ProotDomain.OPTION_KILL_ON_EXIT, argv[1])
+        assertEquals(listOf("-r", rootfs), argv.subList(2, 4))
+        assertTrue(argv.containsAll(listOf("/dev:/dev", "/proc:/proc", "/sys:/sys")))
+        assertTrue(argv.contains("/data/user/0/com.abyss.plugin.linux/files/work/s-1:/workspace"))
         assertTrue(argv.contains("-0"))
-        assertTrue(argv.contains("--"))
-        assertEquals("apk", argv[argv.size - 2])
-        assertEquals("--version", argv.last())
-        // 无 shell 元字符（argv 数组纪律）
-        assertTrue(argv.none { it.contains("; ") || it == "|&" })
+        assertEquals(listOf("-w", "/workspace/build-1000", "--"), argv.subList(argv.size - 5, argv.size - 2))
+        assertEquals(listOf("apk", "--version"), argv.takeLast(2))
+        assertTrue(argv.none { it.contains("; ") || it == "|&" || it.contains("$(") })
+    }
+
+    @Test
+    fun `系统挂载点始终绑定且顺序稳定`() {
+        val argv = ProotDomain.launchArgv(engine, rootfs, cwd = "/", command = listOf("ls"))
+        assertEquals(listOf("-b", "/dev:/dev", "-b", "/proc:/proc", "-b", "/sys:/sys"), argv.subList(4, 10))
     }
 
     @Test
     fun `绑定挂载形态与穿越拒绝`() {
         ProotDomain.Bind(hostPath = "/cache", guestPath = "/cache", readOnly = true)
-        try {
-            ProotDomain.Bind(hostPath = "/cache", guestPath = "/../escape")
-            fail("guest 路径穿越必须被拒绝")
-        } catch (expected: IllegalArgumentException) {
+        for (bad in listOf(
+            { ProotDomain.Bind(hostPath = "/cache", guestPath = "/../escape") },
+            { ProotDomain.Bind(hostPath = "cache", guestPath = "/cache") },
+            { ProotDomain.Bind(hostPath = "/a:b", guestPath = "/cache") },
+        )) {
+            try {
+                bad()
+                fail("非法绑定必须被拒绝")
+            } catch (expected: IllegalArgumentException) {
+            }
         }
     }
 
     @Test
-    fun `空参数 fail-closed`() {
-        try {
-            ProotDomain.launchArgv(rootfsPath = "", cwd = "/w", command = listOf("ls"))
-            fail("rootfsPath 为空必须被拒绝")
-        } catch (expected: IllegalArgumentException) {
-        }
-        try {
-            ProotDomain.launchArgv(rootfsPath = "/r", cwd = "/w", command = emptyList())
-            fail("空命令 argv 必须被拒绝")
-        } catch (expected: IllegalArgumentException) {
+    fun `空参数与相对路径 fail-closed`() {
+        for (bad in listOf(
+            { ProotDomain.launchArgv(enginePath = "", rootfsPath = rootfs, cwd = "/w", command = listOf("ls")) },
+            { ProotDomain.launchArgv(engine, rootfsPath = "relative", cwd = "/w", command = listOf("ls")) },
+            { ProotDomain.launchArgv(engine, rootfsPath = rootfs, cwd = "workspace", command = listOf("ls")) },
+            { ProotDomain.launchArgv(engine, rootfsPath = rootfs, cwd = "/w", command = emptyList()) },
+            { ProotDomain.launchArgv(engine, rootfsPath = rootfs, cwd = "/w", command = listOf("ls", "")) },
+        )) {
+            try {
+                bad()
+                fail("非法参数必须被拒绝")
+            } catch (expected: IllegalArgumentException) {
+            }
         }
     }
 
@@ -55,14 +74,27 @@ class ProotDomainTest {
         val env = ProotDomain.sessionEnv(mapOf("GRADLE_OPTS" to "-Xmx2048m"))
         assertEquals("/root", env["HOME"])
         assertEquals("-Xmx2048m", env["GRADLE_OPTS"])
-        try {
-            ProotDomain.sessionEnv(mapOf("BAD KEY" to "x"))
-            fail("env 键含空格必须被拒绝")
-        } catch (expected: IllegalArgumentException) {
+        for (bad in listOf(mapOf("BAD KEY" to "x"), mapOf("A=B" to "x"))) {
+            try {
+                ProotDomain.sessionEnv(bad)
+                fail("非法 env 键必须被拒绝：$bad")
+            } catch (expected: IllegalArgumentException) {
+            }
         }
+    }
+
+    @Test
+    fun `引擎环境关闭 seccomp 并指定临时目录`() {
+        val env = ProotDomain.engineEnv("/data/user/0/com.abyss.plugin.linux/cache/proot-tmp")
+        assertEquals("1", env["PROOT_NO_SECCOMP"])
+        assertEquals("/data/user/0/com.abyss.plugin.linux/cache/proot-tmp", env["PROOT_TMP_DIR"])
+        assertEquals(
+            listOf("A=1", "B=2"),
+            ProotDomain.toEnvList(linkedMapOf("A" to "1", "B" to "2")),
+        )
         try {
-            ProotDomain.sessionEnv(mapOf("A=B" to "x"))
-            fail("env 键含 '=' 必须被拒绝")
+            ProotDomain.engineEnv("relative")
+            fail("相对临时目录必须被拒绝")
         } catch (expected: IllegalArgumentException) {
         }
     }

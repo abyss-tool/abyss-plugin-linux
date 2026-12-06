@@ -15,6 +15,9 @@ android {
     defaultConfig {
         minSdk = 26
     }
+    buildFeatures {
+        aidl = true
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -30,7 +33,10 @@ kotlin {
 
 dependencies {
     api(project(":runtime-api"))
-    // Shizuku AAR（uid2000 shell 上下文）—— M1 接线时启用：
-    // compileOnly(libs.shizuku.api)
+    // Shizuku AAR（uid2000 shell 上下文）：只在本模块出现（LIN-005 FR-003）。
+    implementation(libs.shizuku.api)
+    implementation(libs.shizuku.provider)
+    implementation(project(":asset"))
+    implementation(project(":domain-proot"))
     testImplementation(libs.junit)
 }

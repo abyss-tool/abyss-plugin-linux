@@ -1,9 +1,36 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
+// 运行时载荷目录：tools/build_engine.sh 的产物（PRoot 引擎 + Alpine 最小根文件
+// 系统 + 许可文本）。目录整体并入 assets 源集 —— 载荷随 APK 分发，安装后
+// 首次启动解包到应用私有目录，运行期不依赖任何网络下载。
+val engineAssetsDir = rootProject.file("build/engine/assets")
+
+// 载荷清单缺失即构建失败（fail-closed）：绝不产出「装了却不能跑」的 APK。
+val enginePayloadFiles = listOf(
+    "engine/proot",
+    "engine/VERSION",
+    "rootfs/alpine-minirootfs-3.22.8-aarch64.tar.gz",
+)
+
+val verifyEnginePayload by tasks.registering {
+    description = "校验 tools/build_engine.sh 的运行时载荷已就位"
+    doLast {
+        val missing = enginePayloadFiles.filterNot { engineAssetsDir.resolve(it).isFile }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "运行时载荷缺失：$missing —— 先执行 bash tools/build_engine.sh",
+            )
+        }
+    }
+}
+
+tasks.named("preBuild") { dependsOn(verifyEnginePayload) }
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.parcelize)
+    alias(libs.plugins.kotlin.compose)
 }
 
 android {
@@ -18,8 +45,8 @@ android {
         // execve。本项目经 GitHub Releases 侧载分发，不受 Play 政策约束
         //（详见主仓 docs/ANDROID_COMPAT.md / N-CMP-001 / SEC-007）。
         targetSdk = 28
-        versionCode = 2
-        versionName = "0.3.0"
+        versionCode = 3
+        versionName = "0.4.0"
     }
 
     // ── AIDL 契约编译：单一事实源在 :runtime-api/src/main/aidl ──────────
@@ -28,8 +55,12 @@ android {
     // 构件消费同一目录。
     sourceSets.getByName("main").aidl.srcDir("../runtime-api/src/main/aidl")
 
+    // 运行时载荷（PRoot / Alpine rootfs / 许可文本）并入 assets 源集。
+    sourceSets.getByName("main").assets.srcDir(engineAssetsDir)
+
     buildFeatures {
         aidl = true
+        compose = true
     }
 
     // ── 发布签名（M1 接入 secrets 后生效；本仓 skeleton 期不持有材料）──
@@ -79,14 +110,15 @@ android {
         disable += "ExpiredTargetSdkVersion"
     }
 
-    // 16KB page size（Android 15 起部分设备强制）：本骨架尚无 .so；引入
-    // PRoot/QEMU 原生库时按 N-CMP-003 16KB 对齐标准打包（LIN-001 C-7
-    // CI 以 zipalign/readelf 门禁复核）。
+    // 16KB page size（Android 15 起部分设备强制）：原生库（PTY 派生助手）
+    // 由 NDK r27 默认 16KB 对齐，APK 内按 N-CMP-003 以 useLegacyPackaging=false
+    // 页对齐打包（LIN-001 C-7：CI 以 zipalign -P 16 门禁复核）。
     packaging {
         jniLibs {
             useLegacyPackaging = false
         }
     }
+
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -102,5 +134,21 @@ kotlin {
 
 dependencies {
     implementation(project(":runtime-api"))
+    // 原生库 libabyss_linux_pty（进程组派生 + PTY / 管道 stdio）随 APK 入包。
+    implementation(project(":domain-proot"))
+    // 会话内核依赖的纯 JVM 模块与 Shizuku 用户服务模块。
+    implementation(project(":session"))
+    implementation(project(":asset"))
+    implementation(project(":probe"))
+    implementation(project(":shizuku"))
+    // Material 3 面板（Compose BOM 与主仓同线）。
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.material3)
+    implementation(libs.compose.ui)
+    implementation(libs.compose.foundation)
+    // 看板导航与状态卡片用到的少量图标（Home / Build / Info / Lock / Refresh / Settings）。
+    implementation(libs.compose.material.icons.core)
+    implementation(libs.activity.compose)
+    implementation(libs.androidx.core.ktx)
     testImplementation(libs.junit)
 }

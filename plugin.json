@@ -1,7 +1,7 @@
 {
   "id": "abyss-plugin-linux",
   "name": "Linux 运行环境",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "minHost": 2,
   "minApp": "0.10.0",
   "category": "tools",

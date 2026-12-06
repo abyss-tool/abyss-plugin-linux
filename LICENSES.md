@@ -11,6 +11,9 @@
 | Alpine Linux qcow2 镜像 | QEMU_VM 域客户机盘 | Alpine Linux（MIT & GPL 组件） | image 大资产（用户可自备等价镜像） |
 | musl libc | Alpine 用户空间 libc | MIT | 随 rootfs 分发 |
 | busybox | Alpine 基础用户工具 | GPL-2.0-or-later | 随 rootfs 分发 |
+| talloc | PRoot 引擎的内存池依赖（静态链接进引擎） | LGPL-3.0-or-later | 随 PRoot 引擎二进制分发（引擎为独立进程，可替换） |
+| libabyss_linux_pty（本仓 `domain-proot` 原生助手） | PTY 与管道派生助手 | Apache-2.0 | 随 APK（JNI 原生库） |
+| Jetpack Compose（Material 3） | 面板界面 | Apache-2.0 | Google Maven AAR |
 | Shizuku API（dev.rikka.shizuku:api） | uid 2000 shell 上下文客户端接口 | Apache-2.0 | Maven Central AAR（仅 :shizuku 模块） |
 | Windows 客户机镜像 | — | **不分发**（仅用户自备，模板 `distributable=false`） | 无（N-VM-004 FR-002 / ADR-008） |
 
