@@ -68,15 +68,28 @@ EOF
     | grep -E '^(Inst|Remv) ' | head -n 80 || true
   sudo apt-get install -y -qq --allow-downgrades --no-install-recommends "${pkgs[@]}" >/dev/null
   CROSS=(CROSS_COMPILE=aarch64-linux-gnu-)
+  # 上游 Makefile 以 $(CROSS_COMPILE)pkg-config 查 .pc —— 发行版的
+  # <triplet>-pkg-config 包装器（pkgconf-wrapper）并非 runner 镜像必装
+  #（CI 第三跑：`aarch64-linux-gnu-pkg-config: not found`）。自带一份，
+  # 固定只搜 arm64 的 .pc 目录，杜绝误链到 amd64 的同名库。
+  mkdir -p "$WORK/bin"
+  cat >"$WORK/bin/aarch64-linux-gnu-pkg-config" <<'EOF'
+#!/bin/sh
+PKG_CONFIG_LIBDIR="/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig" \
+PKG_CONFIG_PATH="" exec pkg-config "$@"
+EOF
+  chmod 755 "$WORK/bin/aarch64-linux-gnu-pkg-config"
+  export PATH="$WORK/bin:$PATH"
 fi
 
 # ── 3. 构建 PRoot（loader.elf → build.h → proot，静态链接）────────────
 # LDFLAGS 必须经环境变量传入：命令行变量会压过 Makefile 里的
 # `LDFLAGS += $(pkg-config --libs talloc)`，导致链接时缺 talloc。
+# -L 显式指向 arm64 多架构库目录（-ltalloc 的 libtalloc.a 在此）。
 log "构建 PRoot $PROOT_TAG"
-LDFLAGS="-static" make -C "$WORK/proot/src" clean loader.elf build.h proot \
+LDFLAGS="-static -L/usr/aarch64-linux-gnu/lib" make -C "$WORK/proot/src" clean loader.elf build.h proot \
   "${CROSS[@]}" WITHOUT_PYTHON=1 >"$WORK/proot-build.log" 2>&1 || {
-    tail -n 40 "$WORK/proot-build.log" >&2
+    tail -n 60 "$WORK/proot-build.log" >&2
     exit 1
   }
 
