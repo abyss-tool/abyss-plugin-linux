@@ -125,10 +125,11 @@ class TarExtractorTest {
         assertTrue("超过 maxBytes 必须失败", thrown)
     }
 
-    private fun gzip(tar: ByteArray): ByteArray {
+    /** 被测入口接收 InputStream（生产调用方传入 Asset 流或摘要流），这里把压缩结果包回流。 */
+    private fun gzip(tar: ByteArray): InputStream {
         val bos = ByteArrayOutputStream()
         GZIPOutputStream(bos).use { it.write(tar) }
-        return bos.toByteArray()
+        return ByteArrayInputStream(bos.toByteArray())
     }
 
     /** 测试用最小 tar 写入器：ustar 头 + 数据 + 两个零块。 */
