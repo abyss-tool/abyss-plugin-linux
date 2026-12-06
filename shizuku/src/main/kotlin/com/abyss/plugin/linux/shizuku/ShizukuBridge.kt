@@ -36,7 +36,9 @@ object ShizukuBridge {
 
     /** 弹出授权请求；[onResult] 回到主线程。 */
     fun requestPermission(onResult: (Boolean) -> Unit) {
-        val listener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
+        // 回调里要把监听器自身移除：局部变量须先声明再赋值（初始化表达式内不能引用自己）。
+        lateinit var listener: Shizuku.OnRequestPermissionResultListener
+        listener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
             Shizuku.removeRequestPermissionResultListener(listener)
             onResult(grantResult == PackageManager.PERMISSION_GRANTED)
         }
