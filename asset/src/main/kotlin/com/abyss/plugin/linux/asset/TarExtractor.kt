@@ -94,7 +94,7 @@ object TarExtractor {
                 TYPE_LONG_NAME -> longName = readPayload(input, size)
                 TYPE_LONG_LINK -> longLink = readPayload(input, size)
                 TYPE_PAX -> {
-                    val parsed = readPax(readPayload(input, size))
+                    val parsed = readPax(readBytes(input, size))
                     paxPath = parsed.first
                     paxLink = parsed.second
                 }
