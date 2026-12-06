@@ -167,9 +167,7 @@ object TarExtractor {
         if (!parent.isDirectory && !parent.mkdirs()) throw UnsafeEntryException("无法创建父目录：$link")
         val rootTarget = resolve(root, parent, rawTarget)
         deleteRecursively(link)
-        val linkTarget: Path = (if (link.parentFile == null) root else link.parentFile).toPath()
-            .relativize(rootTarget.toPath())
-        Files.createSymbolicLink(link.toPath(), linkTarget)
+        Files.createSymbolicLink(link.toPath(), parent.toPath().relativize(rootTarget.toPath()))
     }
 
     private fun copyHardlink(root: File, source: File, target: File, mode: Int) {

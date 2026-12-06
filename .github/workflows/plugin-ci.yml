@@ -124,7 +124,7 @@ jobs:
           for needle in "assets/engine/proot" "assets/engine/VERSION"; do
             echo "$LISTING" | grep -q "$needle" || { echo "::error::APK 缺少载荷 $needle"; exit 1; }
           done
-    echo "$LISTING" | grep -Eq "^assets/rootfs/alpine-minirootfs-3[.]22[.]8-aarch64[.]tar([.]gz)?$" || { echo "::error::APK 缺少根文件系统载荷"; exit 1; }
+          echo "$LISTING" | grep -Eq "^assets/rootfs/alpine-minirootfs-3[.]22[.]8-aarch64[.]tar([.]gz)?$" || { echo "::error::APK 缺少根文件系统载荷"; exit 1; }
           echo "✓ 载荷入包："
           echo "$LISTING" | grep -E "assets/(engine|rootfs|licenses)/"
           NATIVE=$(echo "$LISTING" | grep -c "lib/arm64-v8a/.*\.so$" || true)

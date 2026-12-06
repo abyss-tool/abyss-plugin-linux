@@ -50,5 +50,6 @@ kotlin {
 
 dependencies {
     api(project(":runtime-api"))
+    implementation(project(":session"))
     testImplementation(libs.junit)
 }

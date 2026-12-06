@@ -30,6 +30,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.parcelize)
+    alias(libs.plugins.kotlin.compose)
 }
 
 android {
@@ -59,6 +60,7 @@ android {
 
     buildFeatures {
         aidl = true
+        compose = true
     }
 
     // ── 发布签名（M1 接入 secrets 后生效；本仓 skeleton 期不持有材料）──
@@ -134,5 +136,17 @@ dependencies {
     implementation(project(":runtime-api"))
     // 原生库 libabyss_linux_pty（进程组派生 + PTY / 管道 stdio）随 APK 入包。
     implementation(project(":domain-proot"))
+    // 会话内核依赖的纯 JVM 模块与 Shizuku 用户服务模块。
+    implementation(project(":session"))
+    implementation(project(":asset"))
+    implementation(project(":probe"))
+    implementation(project(":shizuku"))
+    // Material 3 面板（Compose BOM 与主仓同线）。
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.material3)
+    implementation(libs.compose.ui)
+    implementation(libs.compose.foundation)
+    implementation(libs.activity.compose)
+    implementation(libs.androidx.core.ktx)
     testImplementation(libs.junit)
 }

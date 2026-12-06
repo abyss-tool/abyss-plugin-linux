@@ -59,12 +59,13 @@ for p in aidl_copies:
 if not (AIDL_CANON / "com/abyss/plugin/linux/runtime" / AIDL_NAME).exists():
     fail(f"{AIDL_NAME} 必须位于 :runtime-api/src/main/aidl（契约单一事实源）")
 
-# ── 3. Shizuku AAR 归属纪律（LIN-005 FR-003：只进 :shizuku 模块）─────
+# ── 3. Shizuku AAR 归属纪律（LIN-005 FR-003：只进 :shizuku 模块；
+# 其他模块经 project(":shizuku") 依赖该模块本身，不在此列）─────
 for gradle in ROOT.rglob("build.gradle.kts"):
     if "build" in gradle.parts:
         continue
     rel = gradle.relative_to(ROOT).as_posix()
-    text = gradle.read_text(encoding="utf-8")
+    text = gradle.read_text(encoding="utf-8").replace('project(":shizuku")', "")
     if re.search(r"\bshizuku(-api)?\b|\bdev\.rikka\.shizuku\b", text) and not rel.startswith("shizuku/"):
         fail(f"Shizuku AAR 引用只允许出现在 :shizuku 模块 → {rel}（LIN-005 FR-003）")
 

@@ -24,7 +24,6 @@ interface ILinuxSession {
     /** argv 数组命令（禁止 shell 字符串拼接 —— 从根上消除注入面）。 */
     ExecResultData exec(in ExecCommandData cmd, in SessionGrantData grant, in IOutputSink sink);
 
-    PtyHandleData openPty(int cols, int rows, in SessionGrantData grant);
 
     /**
      * v1 增补（向后兼容，DC-101 §5）：PTY 主侧以 ParcelFileDescriptor 回传。
