@@ -88,11 +88,6 @@ internal class RuntimeKernel private constructor(private val app: Application) {
     /** 安装随包载荷；返回 null 表示就绪。 */
     fun prepare(): Failure? = installPayload()
 
-    fun setMirror(next: ApkMirror) {
-        mirror = next
-        installer.applyRepositories(ApkMirror.repositoriesFile(next))
-    }
-
     /** 宿主自检：应用沙箱优先，起不来再退到 Shizuku；结论缓存到进程结束。 */
     fun decideHost(force: Boolean = false): EngineProbe.Decision {
         probe?.let { if (!force) return it }

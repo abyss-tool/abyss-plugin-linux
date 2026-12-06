@@ -92,7 +92,7 @@ internal class DashboardController(
 
     fun setMirror(next: ApkMirror) {
         mirror = next
-        kernel.setMirror(next)
+        kernel.mirror = next
         message = "apk 镜像已切换为${next.label}，下次安装软件包时生效"
         notifyChanged()
     }
