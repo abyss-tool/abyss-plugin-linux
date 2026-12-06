@@ -1,5 +1,7 @@
 package com.abyss.plugin.linux.session
 
+import com.abyss.plugin.linux.runtime.api.SessionGrant
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
