@@ -1,5 +1,31 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
+// 运行时载荷目录：tools/build_engine.sh 的产物（PRoot 引擎 + Alpine 最小根文件
+// 系统 + 许可文本）。目录整体并入 assets 源集 —— 载荷随 APK 分发，安装后
+// 首次启动解包到应用私有目录，运行期不依赖任何网络下载。
+val engineAssetsDir = rootProject.file("build/engine/assets")
+
+// 载荷清单缺失即构建失败（fail-closed）：绝不产出「装了却不能跑」的 APK。
+val enginePayloadFiles = listOf(
+    "engine/proot",
+    "engine/VERSION",
+    "rootfs/alpine-minirootfs-3.22.8-aarch64.tar.gz",
+)
+
+val verifyEnginePayload by tasks.registering {
+    description = "校验 tools/build_engine.sh 的运行时载荷已就位"
+    doLast {
+        val missing = enginePayloadFiles.filterNot { engineAssetsDir.resolve(it).isFile }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "运行时载荷缺失：$missing —— 先执行 bash tools/build_engine.sh",
+            )
+        }
+    }
+}
+
+tasks.named("preBuild") { dependsOn(verifyEnginePayload) }
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -27,6 +53,9 @@ android {
     // 组织内仅存在于 :runtime-api）。宿主与构建器未来以 compileOnly
     // 构件消费同一目录。
     sourceSets.getByName("main").aidl.srcDir("../runtime-api/src/main/aidl")
+
+    // 运行时载荷（PRoot / Alpine rootfs / 许可文本）并入 assets 源集。
+    sourceSets.getByName("main").assets.srcDir(engineAssetsDir)
 
     buildFeatures {
         aidl = true
@@ -79,13 +108,19 @@ android {
         disable += "ExpiredTargetSdkVersion"
     }
 
-    // 16KB page size（Android 15 起部分设备强制）：本骨架尚无 .so；引入
-    // PRoot/QEMU 原生库时按 N-CMP-003 16KB 对齐标准打包（LIN-001 C-7
-    // CI 以 zipalign/readelf 门禁复核）。
+    // 16KB page size（Android 15 起部分设备强制）：原生库（PTY 派生助手）
+    // 由 NDK r27 默认 16KB 对齐，APK 内按 N-CMP-003 以 useLegacyPackaging=false
+    // 页对齐打包（LIN-001 C-7：CI 以 zipalign -P 16 门禁复核）。
     packaging {
         jniLibs {
             useLegacyPackaging = false
         }
+    }
+
+    androidResources {
+        // 根文件系统已是 gzip 压缩流，APK 内不再二次 deflate（省安装期 CPU，
+        // 体积不变）。
+        noCompress += "gz"
     }
 
     compileOptions {

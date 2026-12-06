@@ -37,6 +37,9 @@ jobs:
           chmod +x tools/validate_plugin.py
           python3 tools/validate_plugin.py
 
+      - name: Engine build script syntax check
+        run: bash -n tools/build_engine.sh
+
       - name: Validate abyss-asset-v1 manifest
         run: |
           chmod +x tools/validate_assets.py
@@ -73,6 +76,12 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      # 运行时载荷：PRoot 引擎从上游固定 tag 源码交叉编译（静态 aarch64），
+      # Alpine 最小根文件系统取官方 CDN 并按钉死 sha256 校验 —— 载荷缺失时
+      # Gradle 的 verifyEnginePayload 任务会让构建失败，不产出残缺 APK。
+      - name: Build runtime payload (PRoot engine + Alpine rootfs)
+        run: bash tools/build_engine.sh
+
       - name: Detect signing secrets
         env:
           ABYSS_KEYSTORE_B64: ${{ secrets.ABYSS_KEYSTORE_B64 }}
@@ -103,6 +112,24 @@ jobs:
 
       - name: Unit tests (纯 JVM 契约单测)
         run: ./gradlew test --stacktrace
+
+      # 载荷入包复核 + 16KB 页对齐门禁（LIN-001 C-7）：APK 内必须含引擎与
+      # 根文件系统资产；原生库须以 16KB 页对齐存储（Android 15+ 设备强制）。
+      - name: Verify runtime payload & 16KB alignment in APK
+        run: |
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -1)
+          LISTING=$(unzip -l "$APK")
+          for needle in "assets/engine/proot" "assets/engine/VERSION" "assets/rootfs/alpine-minirootfs-3.22.8-aarch64.tar.gz"; do
+            echo "$LISTING" | grep -q "$needle" || { echo "::error::APK 缺少载荷 $needle"; exit 1; }
+          done
+          echo "✓ 载荷入包："
+          echo "$LISTING" | grep -E "assets/(engine|rootfs|licenses)/"
+          NATIVE=$(echo "$LISTING" | grep -c "lib/arm64-v8a/.*\.so$" || true)
+          if [ "$NATIVE" -gt 0 ]; then
+            ZIPALIGN=$(ls "$ANDROID_HOME"/build-tools/*/zipalign 2>/dev/null | sort -V | tail -1)
+            "$ZIPALIGN" -c -P 16 4 "$APK" || { echo "::error::APK 原生库未按 16KB 页对齐"; exit 1; }
+            echo "✓ $NATIVE 个原生库均 16KB 页对齐"
+          fi
 
       - name: Upload test report (失败可读)
         if: failure()
