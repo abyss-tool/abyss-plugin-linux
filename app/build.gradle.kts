@@ -137,5 +137,7 @@ kotlin {
 
 dependencies {
     implementation(project(":runtime-api"))
+    // 原生库 libabyss_linux_pty（进程组派生 + PTY / 管道 stdio）随 APK 入包。
+    implementation(project(":domain-proot"))
     testImplementation(libs.junit)
 }

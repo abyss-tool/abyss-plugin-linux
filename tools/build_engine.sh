@@ -60,7 +60,7 @@ EOF
   fi
   sudo apt-get update -qq
   # qemu-user：CI 上用 qemu-aarch64 实跑一次 --version，证明产物可执行
-  local pkgs=(crossbuild-essential-arm64 pkg-config uthash-dev libarchive-dev:arm64 libtalloc-dev:arm64)
+  pkgs=(crossbuild-essential-arm64 pkg-config uthash-dev libarchive-dev:arm64 libtalloc-dev:arm64)
   if [[ "${CI:-}" == "true" ]]; then pkgs+=(qemu-user); fi
   sudo apt-get install -y -qq --no-install-recommends "${pkgs[@]}" >/dev/null
   CROSS=(CROSS_COMPILE=aarch64-linux-gnu-)
