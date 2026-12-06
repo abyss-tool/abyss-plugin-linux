@@ -47,7 +47,9 @@ if [[ "$ARCH" == "aarch64" || "$ARCH" == "arm64" ]]; then
   $SUDO apt-get install -y -qq --no-install-recommends build-essential pkg-config libtalloc-dev uthash-dev >/dev/null
 else
   log "安装 arm64 交叉工具链（上游 CI 同款配方）"
-  CODENAME="$(. /etc/os-release && echo "${VERSION_CODENAME}")"
+  # arm64 软件源钉 noble（上游 CI 同款）：交叉工具链本体取自 runner 自带的
+  # amd64 源，arm64 目标库取自 LTS 源 —— 不随 runner 系统版本漂移。
+  CODENAME="noble"
   sudo dpkg --add-architecture arm64
   tee /tmp/abyss-arm64-ports.list >/dev/null <<EOF
 deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports ${CODENAME} main universe
@@ -65,8 +67,16 @@ EOF
   # runner 镜像预装的包可能比发行版源更新：arm64 外来架构依赖会要求个别
   # 包降级。先把安装计划（Inst/Remv，含降级方向）写进日志，再显式放行。
   sudo apt-get install -s --allow-downgrades --no-install-recommends "${pkgs[@]}" 2>/dev/null \
-    | grep -E '^(Inst|Remv) ' | head -n 80 || true
+    | grep -E '^(Inst|Remv) (libtalloc|libarchive|crossbuild|qemu|pkg)' || true
   sudo apt-get install -y -qq --allow-downgrades --no-install-recommends "${pkgs[@]}" >/dev/null
+  # 诊断留痕：talloc 静态库的实际位置与 pkg-config 输出（链接期缺 -ltalloc 时据此定位）
+  TALLOC_A="$(ls /usr/lib/aarch64-linux-gnu/libtalloc.a /usr/aarch64-linux-gnu/lib/libtalloc.a 2>/dev/null | head -n 1 || true)"
+  log "libtalloc.a → ${TALLOC_A:-未找到}；pkg-config --libs talloc → $(aarch64-linux-gnu-pkg-config --libs talloc 2>&1 || true)"
+  dpkg-query -W -f='\${Package} \${Version} \${Architecture}\n' 'libtalloc*' 2>/dev/null | sed 's/^/[build-engine] /' || true
+  if [[ -z "$TALLOC_A" ]]; then
+    echo "::error::libtalloc-dev:arm64 未提供 libtalloc.a（静态链接必需）" >&2
+    exit 1
+  fi
   CROSS=(CROSS_COMPILE=aarch64-linux-gnu-)
   # 上游 Makefile 以 $(CROSS_COMPILE)pkg-config 查 .pc —— 发行版的
   # <triplet>-pkg-config 包装器（pkgconf-wrapper）并非 runner 镜像必装
