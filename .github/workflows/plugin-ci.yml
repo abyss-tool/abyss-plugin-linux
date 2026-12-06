@@ -118,7 +118,7 @@ jobs:
       - name: Verify runtime payload & 16KB alignment in APK
         run: |
           APK=$(ls app/build/outputs/apk/debug/*.apk | head -1)
-          LISTING=$(unzip -l "$APK")
+          LISTING=$(unzip -Z1 "$APK")
           for needle in "assets/engine/proot" "assets/engine/VERSION" "assets/rootfs/alpine-minirootfs-3.22.8-aarch64.tar.gz"; do
             echo "$LISTING" | grep -q "$needle" || { echo "::error::APK 缺少载荷 $needle"; exit 1; }
           done
