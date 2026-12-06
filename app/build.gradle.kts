@@ -146,6 +146,8 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
+    // 看板导航与状态卡片用到的少量图标（Home / Build / Info / Lock / Refresh / Settings）。
+    implementation(libs.compose.material.icons.core)
     implementation(libs.activity.compose)
     implementation(libs.androidx.core.ktx)
     testImplementation(libs.junit)

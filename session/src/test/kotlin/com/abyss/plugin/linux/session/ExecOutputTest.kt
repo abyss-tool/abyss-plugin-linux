@@ -18,7 +18,9 @@ class ExecOutputTest {
     fun `上限内逐块透传`() {
         val limiter = OutputLimiter(16)
         assertEquals("abc", String(limiter.accept("abc".toByteArray(), 3)!!))
-        assertEquals("def", String(limiter.accept("xdefx".toByteArray(), 3)!!.copyOfRange(1, 3)))
+        // 只取 buffer 的前 count 个字节原样转发：首尾的 x 不属于本块，由调用方按偏移截取
+        val chunk = "xdefx".toByteArray()
+        assertEquals("def", String(limiter.accept(chunk, 4)!!.copyOfRange(1, 4)))
         assertFalse(limiter.truncated)
         assertTrue(limiter.skipped == 0L)
     }

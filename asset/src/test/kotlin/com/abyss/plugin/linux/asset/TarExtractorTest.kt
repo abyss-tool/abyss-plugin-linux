@@ -113,10 +113,12 @@ class TarExtractorTest {
             entry("a", content = ByteArray(2048))
             entry("b", content = ByteArray(2048))
         }.finish()
+        // 恰好等于上限不算「超过」（与单条目判断 size > maxBytes 同一边界语义），必须整包落地
+        TarExtractor.extractGzip(gzip(tar), tmp.newFolder("root-at-limit"), maxBytes = 4096)
         val root = tmp.newFolder("root")
         var thrown = false
         try {
-            TarExtractor.extractGzip(gzip(tar), root, maxBytes = 4096)
+            TarExtractor.extractGzip(gzip(tar), root, maxBytes = 4095)
         } catch (expected: TarExtractor.UnsafeEntryException) {
             thrown = true
         }

@@ -35,7 +35,7 @@ import androidx.compose.ui.unit.dp
  * 当前宿主不支持 PTY（Shizuku 身份）时只显示提示。
  */
 @Composable
-fun TerminalTab(controller: DashboardController) {
+internal fun TerminalTab(controller: DashboardController) {
     LaunchedEffect(Unit) {
         if (!controller.terminalReady && !controller.busy) controller.startTerminal()
     }

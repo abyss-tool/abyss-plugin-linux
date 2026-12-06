@@ -1,6 +1,5 @@
 package com.abyss.plugin.linux.runtime
 
-import android.os.IBinder
 import com.abyss.plugin.linux.asset.BundledAssets
 import com.abyss.plugin.linux.runtime.api.Diagnostic
 import com.abyss.plugin.linux.runtime.api.RuntimeDomain
@@ -18,7 +17,7 @@ internal class LinuxRuntimeBinder(
 
     override fun getRuntimeInfo(): RuntimeInfoData = kernel.snapshot().toData()
 
-    override fun openSession(spec: SessionSpecData?, grant: SessionGrantData?): IBinder {
+    override fun openSession(spec: SessionSpecData?, grant: SessionGrantData?): ILinuxSession {
         guard.requireTrustedCaller()
         val caller = kernel.identities.current()
         when (val entry = GrantVerifier.checkRuntimeEntry(caller)) {

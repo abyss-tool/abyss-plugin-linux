@@ -26,8 +26,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,6 +43,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -117,7 +116,7 @@ fun AbyssTheme(content: @Composable () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Dashboard(controller: DashboardController, frame: Int) {
+internal fun Dashboard(controller: DashboardController, frame: Int) {
     val tab = remember { mutableIntStateOf(0) }
     val snackbar = remember { SnackbarHostState() }
     var showMirrorDialog by remember { mutableStateOf(false) }
@@ -253,10 +252,23 @@ private fun PayloadCard(controller: DashboardController) {
     }
 }
 
+/** 纯展示的状态标记：只读信息没有可触发的动作，因此不用带 onClick 的交互组件。 */
 @Composable
 private fun StateBadge(ok: Boolean, okText: String, badText: String) {
-    BadgedBox(badge = { Badge { Text(if (ok) "✓" else "!") } }) {
-        AssistChip(onClick = {}, label = { Text(if (ok) okText else badText) })
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = if (ok) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.errorContainer,
+        contentColor = if (ok) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        } else {
+            MaterialTheme.colorScheme.onErrorContainer
+        },
+    ) {
+        Text(
+            text = if (ok) okText else badText,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            style = MaterialTheme.typography.labelMedium,
+        )
     }
 }
 
