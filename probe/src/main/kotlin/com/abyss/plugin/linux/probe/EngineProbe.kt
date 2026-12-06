@@ -59,7 +59,7 @@ object EngineProbe {
             Level.BLOCKED,
             "",
             CODE_SHIZUKU_NOT_GRANTED,
-            "本机应用沙箱内无法运行 Linux 会话：请授予本插件 Shizuku 权限后重试",
+            "本机应用沙箱内无法运行 Linux 会话：请为本插件完成 Shizuku 授权（授予 Shizuku 权限）后重试",
         )
     }
 
