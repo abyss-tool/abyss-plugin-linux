@@ -62,7 +62,11 @@ EOF
   # qemu-user：CI 上用 qemu-aarch64 实跑一次 --version，证明产物可执行
   pkgs=(crossbuild-essential-arm64 pkg-config uthash-dev libarchive-dev:arm64 libtalloc-dev:arm64)
   if [[ "${CI:-}" == "true" ]]; then pkgs+=(qemu-user); fi
-  sudo apt-get install -y -qq --no-install-recommends "${pkgs[@]}" >/dev/null
+  # runner 镜像预装的包可能比发行版源更新：arm64 外来架构依赖会要求个别
+  # 包降级。先把安装计划（Inst/Remv，含降级方向）写进日志，再显式放行。
+  sudo apt-get install -s --allow-downgrades --no-install-recommends "${pkgs[@]}" 2>/dev/null \
+    | grep -E '^(Inst|Remv) ' | head -n 80 || true
+  sudo apt-get install -y -qq --allow-downgrades --no-install-recommends "${pkgs[@]}" >/dev/null
   CROSS=(CROSS_COMPILE=aarch64-linux-gnu-)
 fi
 
