@@ -85,9 +85,11 @@ fi
 # ── 3. 构建 PRoot（loader.elf → build.h → proot，静态链接）────────────
 # LDFLAGS 必须经环境变量传入：命令行变量会压过 Makefile 里的
 # `LDFLAGS += $(pkg-config --libs talloc)`，导致链接时缺 talloc。
-# -L 显式指向 arm64 多架构库目录（-ltalloc 的 libtalloc.a 在此）。
+# -L 显式指向 arm64 多架构库目录：libtalloc-dev:arm64 的 libtalloc.a 在
+# /usr/lib/aarch64-linux-gnu（交叉 gcc 默认只搜 /usr/aarch64-linux-gnu/lib）。
+# 上游 CI 不写 -L 也能过，是因为发行版的 <triplet>-pkg-config 包装器会补这一段。
 log "构建 PRoot $PROOT_TAG"
-LDFLAGS="-static -L/usr/aarch64-linux-gnu/lib" make -C "$WORK/proot/src" clean loader.elf build.h proot \
+LDFLAGS="-static -L/usr/lib/aarch64-linux-gnu" make -C "$WORK/proot/src" clean loader.elf build.h proot \
   "${CROSS[@]}" WITHOUT_PYTHON=1 >"$WORK/proot-build.log" 2>&1 || {
     tail -n 60 "$WORK/proot-build.log" >&2
     exit 1
