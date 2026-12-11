@@ -277,6 +277,8 @@ internal class DashboardController(
     companion object {
         const val TERMINAL_COLS = 96
         const val TERMINAL_ROWS = 32
+        /** 降级（exec 单命令）模式的单条命令超时。 */
+        const val PIPED_TIMEOUT_SEC = 120
         const val READ_CHUNK_BYTES = 4096
     }
 }
