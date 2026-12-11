@@ -1,5 +1,6 @@
 package com.abyss.plugin.linux.runtime
 
+import android.os.ParcelFileDescriptor
 import android.os.Parcelable
 import com.abyss.plugin.linux.runtime.api.CapabilityId
 import com.abyss.plugin.linux.runtime.api.Diagnostic
@@ -137,7 +138,10 @@ data class PtyHandleData(
     val ptyId: String,
     val cols: Int,
     val rows: Int,
+    /** v2 修订后恒为 -1：实际主端描述符经 masterPfd（ParcelFileDescriptor）跨进程传递。 */
     val fd: Int,
+    /** v2 修订增补：PTY 主端描述符（跨进程可用的真实通道；fd 字段保留占位）。 */
+    val masterPfd: ParcelFileDescriptor? = null,
 ) : Parcelable
 
 // ── 模型 ↔ AIDL 数据类转换（唯一双向通道）──────────────────────────────
@@ -341,16 +345,17 @@ fun ExecResultData.toModel(): ExecResult = ExecResult(
     signal = signal,
 )
 
-fun PtyHandle.toData() = PtyHandleData(
+fun PtyHandle.toData(master: ParcelFileDescriptor?) = PtyHandleData(
     ptyId = ptyId,
     cols = cols,
     rows = rows,
-    fd = fd,
+    fd = -1,
+    masterPfd = master,
 )
 
 fun PtyHandleData.toModel(): PtyHandle = PtyHandle(
     ptyId = ptyId,
     cols = cols,
     rows = rows,
-    fd = fd,
+    fd = -1,
 )

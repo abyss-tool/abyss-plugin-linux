@@ -67,7 +67,15 @@ internal class PayloadInstaller(private val context: Context, private val paths:
                 ?: return Install.Failed("E_ASSET_INDEX_BAD", "APK 内找不到根文件系统资产")
             val digest = MessageDigest.getInstance("SHA-256")
             context.assets.open("rootfs/$name").use { input ->
-                TarExtractor.extractGzip(DigestInputStream(input, digest), staging)
+                val metered = DigestInputStream(input, digest)
+                TarExtractor.extractGzip(metered, staging)
+                // GZIPInputStream 会预读缓冲：解包结束时 gzip 尾部字节可能还没流经
+                // DigestInputStream，直接取 digest 会少算 —— 把流读尽再取值
+                // （AssetInputStream 短读由 read 循环天然补齐）。
+                val drain = ByteArray(64 * 1024)
+                while (metered.read(drain) >= 0) {
+                    // 压缩包内若还有未消费字节（如多余 trailer），一并计入摘要。
+                }
             }
             val actual = digest.digest().joinToString("") { "%02x".format(it) }
             if (actual != BundledAssets.ROOTFS_SHA256) {

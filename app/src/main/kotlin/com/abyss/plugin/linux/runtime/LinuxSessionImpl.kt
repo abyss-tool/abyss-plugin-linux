@@ -8,6 +8,7 @@ import com.abyss.plugin.linux.domain.proot.ProotDomain
 import com.abyss.plugin.linux.domain.proot.PtyProcess
 import com.abyss.plugin.linux.runtime.api.Diagnostic
 import com.abyss.plugin.linux.runtime.api.ExecResult
+import com.abyss.plugin.linux.runtime.api.PtyHandle
 import com.abyss.plugin.linux.runtime.api.Feature
 import com.abyss.plugin.linux.runtime.api.RuntimeDomain
 import com.abyss.plugin.linux.runtime.api.RuntimeSession
@@ -112,7 +113,7 @@ internal class LinuxSessionImpl(
         }
     }
 
-    override fun openPtyFd(cols: Int, rows: Int, grant: SessionGrantData?): ParcelFileDescriptor {
+    override fun openPtyFd(cols: Int, rows: Int, grant: SessionGrantData?): PtyHandleData {
         authorize(grant, Feature.PTY)
         requireState(SessionGate.Op.PTY)
         if (!host.supportsPty) {
@@ -137,8 +138,11 @@ internal class LinuxSessionImpl(
             ) + ProotDomain.engineEnv(host.prootTmpDir()),
         )
         val process = host.spawner.spawnPty(argv, env, workspaceDir, cols, rows)
-        ptys[process.pid.toString()] = PtyEntry(process, process.master)
-        return process.master
+        val ptyId = process.pid.toString()
+        ptys[ptyId] = PtyEntry(process, process.master)
+        // v2 修订：ptyId 随主端 PFD 一并回传 —— 消费方凭它才能调 resizePty / closePty
+        //（此前只回 PFD，窗口尺寸打开后无法调整，终端页已知缺口）。
+        return PtyHandle(ptyId, cols, rows).toData(master = process.master)
     }
 
     override fun resizePty(ptyId: String?, cols: Int, rows: Int, grant: SessionGrantData?) {

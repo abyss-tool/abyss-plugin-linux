@@ -82,8 +82,17 @@ internal fun TerminalTab(controller: DashboardController) {
             ) { Text("发送") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { controller.sendInterrupt() }, enabled = controller.terminalReady) { Text("Ctrl-C") }
+            OutlinedButton(
+                onClick = { controller.sendInterrupt() },
+                enabled = controller.terminalReady && !controller.terminalPiped,
+            ) { Text("Ctrl-C") }
             OutlinedButton(onClick = { controller.clearTerminal() }) { Text("清屏") }
+            if (controller.terminalPiped) {
+                Text(
+                    "单命令模式：当前宿主不支持交互终端，命令逐条执行",
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
             OutlinedButton(onClick = { controller.startTerminal() }, enabled = !controller.busy) { Text("重连") }
         }
     }
