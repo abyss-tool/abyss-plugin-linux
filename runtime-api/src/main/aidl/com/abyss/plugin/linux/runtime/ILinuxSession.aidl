@@ -29,8 +29,13 @@ interface ILinuxSession {
      * v1 增补（向后兼容，DC-101 §5）：PTY 主侧以 ParcelFileDescriptor 回传。
      * PtyHandleData.fd 是 Int，无法跨进程传递 —— 消费方（宿主终端）需要直接
      * 读写主侧 fd 才能获得逐键响应，故主侧 fd 经 PFD 传递；ptyId 语义同上。
+     *
+     * v2 修订：返回值改为 PtyHandleData（ptyId + 主端 PFD）。此前只回传
+     * PFD 导致消费方拿不到 ptyId，无法调用 resizePty / closePty —— 窗口
+     * 尺寸打开后无法调整（终端页已知缺口）。fd 字段保留但恒为 -1（占位，
+     * 实际描述符在 masterPfd 字段经 PFD 通道传递）。
      */
-    ParcelFileDescriptor openPtyFd(int cols, int rows, in SessionGrantData grant);
+    PtyHandleData openPtyFd(int cols, int rows, in SessionGrantData grant);
 
     /** v1 增补：PTY 窗口尺寸同步（TIOCSWINSZ，SIGWINCH 送达前台进程组）。 */
     void resizePty(String ptyId, int cols, int rows, in SessionGrantData grant);

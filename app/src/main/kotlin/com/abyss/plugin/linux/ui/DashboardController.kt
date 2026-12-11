@@ -10,6 +10,8 @@ import com.abyss.plugin.linux.probe.EngineProbe
 import com.abyss.plugin.linux.runtime.LinuxSessionImpl
 import com.abyss.plugin.linux.runtime.RuntimeKernel
 import com.abyss.plugin.linux.runtime.api.RuntimeInfo
+import com.abyss.plugin.linux.runtime.ExecCommandData
+import com.abyss.plugin.linux.runtime.IOutputSink
 import com.abyss.plugin.linux.session.AnsiTextBuffer
 import com.abyss.plugin.linux.shizuku.ShizukuBridge
 import java.io.IOException
@@ -58,6 +60,11 @@ internal class DashboardController(
     var terminalReady: Boolean = false
         private set
 
+    /** 降级模式：当前宿主不支持 PTY，每条命令走一次 exec（无逐键交互）。 */
+    @Volatile
+    var terminalPiped: Boolean = false
+        private set
+
     @Volatile
     var terminalText: String = ""
         private set
@@ -66,6 +73,7 @@ internal class DashboardController(
     private val main = Handler(Looper.getMainLooper())
     private val buffer = AnsiTextBuffer()
     private var terminal: LinuxSessionImpl? = null
+    @Volatile private var terminalPtyId: String? = null
     private var terminalMaster: ParcelFileDescriptor? = null
 
     fun clearMessage() {
@@ -117,38 +125,94 @@ internal class DashboardController(
         }
     }
 
-    /** 打开一个带 PTY 的本地会话；当前宿主不支持终端时给出提示。 */
+    /**
+     * 打开本地终端：宿主支持 PTY 时走交互式主端；不支持（如 Shizuku 壳身份）时
+     * 降级为「一次性 exec」管道模式 —— 每条命令一次 exec、输出照常入缓冲，
+     * 而不是把终端整个关掉（降级前：面板终端在壳宿主下直接打不开）。
+     */
     fun startTerminal() = launch {
         closeTerminal()
         val session = kernel.openLocalSession()
-        val master = session.openPtyFd(TERMINAL_COLS, TERMINAL_ROWS, null)
         terminal = session
-        terminalMaster = master
         buffer.clear()
-        terminalText = "正在连接 Alpine 容器……\n"
-        terminalReady = true
-        notifyChanged()
-        thread(name = "abyss-terminal-reader", isDaemon = true) {
-            val input = ParcelFileDescriptor.AutoCloseInputStream(master)
-            val chunk = ByteArray(READ_CHUNK_BYTES)
-            try {
-                while (true) {
-                    val count = input.read(chunk)
-                    if (count < 0) break
-                    pushText(String(chunk, 0, count, Charsets.UTF_8))
+        try {
+            val handle = session.openPtyFd(TERMINAL_COLS, TERMINAL_ROWS, null)
+            val master = handle.masterPfd
+                ?: throw IllegalStateException("[E_PTY_FAILED] 运行时未返回终端描述符")
+            terminalPtyId = handle.ptyId
+            terminalMaster = master
+            terminalPiped = false
+            terminalReady = true
+            terminalText = "正在连接 Alpine 容器……\n"
+            notifyChanged()
+            thread(name = "abyss-terminal-reader", isDaemon = true) {
+                val input = ParcelFileDescriptor.AutoCloseInputStream(master)
+                val chunk = ByteArray(READ_CHUNK_BYTES)
+                try {
+                    while (true) {
+                        val count = input.read(chunk)
+                        if (count < 0) break
+                        pushText(String(chunk, 0, count, Charsets.UTF_8))
+                    }
+                } catch (e: IOException) {
+                    // 会话关闭后管道断开属于正常收尾。
                 }
-            } catch (e: IOException) {
-                // 会话关闭后管道断开属于正常收尾。
             }
+        } catch (e: RuntimeException) {
+            val piped = e.message?.contains("E_PTY_UNSUPPORTED") == true
+            if (!piped) throw e
+            terminalPiped = true
+            terminalReady = true
+            terminalText =
+                "当前执行宿主不支持交互终端 —— 已降级为单命令模式（逐条执行，无逐键交互与 Ctrl-C）。\n"
+            notifyChanged()
         }
     }
 
     fun sendCommand(text: String) {
         if (text.isBlank()) return
+        if (terminalPiped) {
+            execPiped(text)
+            return
+        }
         write((text + "\n").toByteArray(Charsets.UTF_8))
     }
 
-    fun sendInterrupt() = write(byteArrayOf(3))
+    /** 降级模式：一条命令一次 exec，输出与退出码照常入缓冲（同进程 sink 直接回调）。 */
+    private fun execPiped(command: String) {
+        val session = terminal ?: return
+        pushText("\$ $command\n")
+        executor.execute {
+            try {
+                val cmd = ExecCommandData(
+                    argv = listOf("/bin/sh", "-c", command),
+                    cwd = "",
+                    env = emptyMap(),
+                    timeoutSec = PIPED_TIMEOUT_SEC,
+                    stage = "",
+                    workdirRelative = "",
+                )
+                val sink = object : IOutputSink.Stub() {
+                    override fun onChunk(chunk: ByteArray?, isError: Boolean) {
+                        if (chunk != null && !isError) pushText(String(chunk, Charsets.UTF_8))
+                    }
+
+                    override fun onResult(result: com.abyss.plugin.linux.runtime.ExecResultData?) {
+                        // 终局以 exec 的返回值为准；此处不重复消费。
+                    }
+                }
+                val outcome = session.exec(cmd, null, sink)
+                pushText("[退出码 ${outcome.exitCode}]\n")
+            } catch (e: RuntimeException) {
+                pushText("命令执行失败：${e.message}\n")
+            }
+        }
+    }
+
+    fun sendInterrupt() {
+        if (terminalPiped) return
+        write(byteArrayOf(3))
+    }
 
     fun clearTerminal() {
         buffer.clear()
@@ -158,6 +222,8 @@ internal class DashboardController(
 
     fun closeTerminal() {
         terminalReady = false
+        terminalPiped = false
+        terminalPtyId = null
         terminalMaster = null
         terminal?.shutdown("面板终端关闭")
         terminal = null
