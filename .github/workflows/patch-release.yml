@@ -2,7 +2,8 @@ name: Patch Release
 
 # 插件数据补丁发布流水线（abyss-patch-v1 全链路）：
 #   make_patch.py 打包（新 manifest + changelog 载荷）→
-#   publish_patch.py 创建 v* Release + 上传 zip 资产 + 滚动补丁通道 →
+#   publish_patch.py 创建 v* Release + 上传 zip 资产 + 滚动补丁通道 +
+#   产出 detached 签名 patches/index.json.minisig（N-SEC-001）→
 #   validate_plugin.py 门禁（三处一致性）→ 提交升版后的仓库事实源。
 #
 # 宿主侧消费：插件详情页「下载并应用补丁」从 patches/index.json 取该条目
@@ -44,6 +45,30 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Install pynacl (N-SEC-001 补丁通道签名)
+        run: pip install --quiet pynacl
+
+      # ── N-SEC-001 签名材料（fail-closed：缺 secret 拒绝发布）────────
+      # 公钥与客户端 TRUSTED_KEYS / 主仓 ChannelSignatureVerifier.kt 同步
+      # （唯一事实源 = 主仓 Kotlin 源）。
+      - name: Prepare manifest signing keys (N-SEC-001)
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -z "$RELEASE_SIGNING_KEY" ]; then
+            echo "::error::缺少 RELEASE_SIGNING_KEY secret（raw Ed25519 seed base64 单行）—— N-SEC-001 补丁通道签名强制"
+            exit 1
+          fi
+          SIGNING_DIR="$RUNNER_TEMP/abyss-manifest-signing"
+          mkdir -p "$SIGNING_DIR"
+          printf '%s' "$RELEASE_SIGNING_KEY" > "$SIGNING_DIR/seed.txt"
+          cat > "$SIGNING_DIR/pubkey.txt" <<'PK'
+          untrusted comment: Abyss-Tools manifest signing public key (meng4117222)
+          RWRx16ORC4gsdxs6DsnctDYagiRptPX1NgFcVpQNYqh/BXGhPAHebh3B
+          PK
+          echo "SEED_FILE=$SIGNING_DIR/seed.txt" >> "$GITHUB_ENV"
+          echo "PUBKEY_FILE=$SIGNING_DIR/pubkey.txt" >> "$GITHUB_ENV"
+
       - name: Pack data patch (abyss-patch-v1)
         run: |
           NOTES_ARGS=""
@@ -53,12 +78,13 @@ jobs:
           done
           eval "python3 tools/make_patch.py --to '${{ inputs.to_version }}' $NOTES_ARGS"
 
-      - name: Publish release & roll patch channel
+      - name: Publish release & roll patch channel (signed)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           META=$(ls patches/data/*.meta.json | sort | tail -1)
-          python3 tools/publish_patch.py --meta "$META"
+          python3 tools/publish_patch.py --meta "$META" \
+            --seed-file "$SEED_FILE" --pubkey-file "$PUBKEY_FILE"
 
       - name: Validate manifests (three-way consistency)
         run: python3 tools/validate_plugin.py
@@ -67,7 +93,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add plugin.json CHANGELOG.md patches/index.json app/build.gradle.kts
+          git add plugin.json CHANGELOG.md patches/index.json patches/index.json.minisig app/build.gradle.kts
           if git diff --cached --quiet; then
             echo "[patch-release] 仓库事实源无变化（异常 —— 打包应已升版）"
             exit 1
