@@ -160,21 +160,22 @@ JDK 17 配置期人话报错。
 | 事项 | 约定 |
 | --- | --- |
 | 插件形态 | 独立 APK（`abyss-plugin-linux`，id = 仓库名） |
-| HOST_API | v2（minHost=2；v1 宿主加载本插件 fail-closed 并提示升级） |
-| 能力 | `provides=[linux-runtime-v1]`（since 0.2.0 · stable） |
+| HOST_API | 插件 `minHost=2`（v1 宿主 fail-closed 并提示升级）；运行时按 **v3 契约族** 对话（`RuntimeInfo.hostApi = 3`：协商 + 扩展点 + 域注册表） |
+| 能力 | `provides=[linux-runtime-v1（稳定）, linux-runtime-v2（协商 + 扩展点，预览）]`；v1 描述冻结不变 |
 | 消费方式 | 消费方 `depends` 声明 → 宿主 PluginBroker 四重校验 → 受限 ILinuxSession 代理 |
 | 安装序 | `[abyss-plugin-linux → abyss-plugin-app-builder]`（拓扑序，宿主侧解析） |
 | 补丁 | `patches/index.json`（abyss-plugin-patches-v1，仅小数据） |
 | 大资产 | `assets/index.json`（abyss-asset-v1，assetChannel 声明） |
 | Shizuku | 唯一 per-app 授权持有方（ownAuth=true，详情页引导单独授权一次） |
 | 权限 | INTERNET / FOREGROUND_SERVICE / WAKE_LOCK（**不申请** REQUEST_INSTALL_PACKAGES） |
-| 直连 | 消费方直连 service 一律 `E_DIRECT_BIND_DENIED`；无 grant bind 返回 null |
+| 直连 | 消费方直连 service：AIDL 方法体内按 Binder 调用方 uid 反查签名，非宿主一律 `E_DIRECT_BIND_DENIED`；`openSession` 必须携带宿主签发的 grant |
 
 ## 六、安全边界（SEC-100 摘要）
 
 - 三层信任链：发布签名同发布者指纹（CI apksigner 实测）+ 渠道白名单
   （URL 域白名单 + 重定向复检）+ 运行时令牌（SessionGrant 五元组）；
-- `LinuxRuntimeService` exported 但 `onBind` 校验凭证，无凭证返回 null；
+- `LinuxRuntimeService` exported；`onBind` 只校验动作串，调用方校验在每个 AIDL 方法体内
+  （`Binder.getCallingUid()` 在 onBind 里取到的是 system_server 的 uid，见 `HostCallerGuard`）；
 - 指令安全：`ExecCommand` argv 数组（结构性消除注入面）；探测/启动模板
   集中 `LinuxCommands.kt`；免引用参数 `requireSafeToken`
   （白名单 `[A-Za-z0-9._:-]`）+ 自由文本 `shellQuote` 单引号转义；
@@ -182,3 +183,20 @@ JDK 17 配置期人话报错。
 - VNC 仅绑 127.0.0.1 + 会话级随机口令，关闭即失效；
 - 审计数据最小化：只记 sessionId / capability / 错误码 / 阶段 / 耗时，
   禁记命令正文与项目内容（SEC-009）。
+
+## 七、v3 契约族（Abyss Substratum M0 · v0.5.0）
+
+设计规格见 `docs/substratum/01-设计规格.md`（与元宝原方案的差异见其 §0.5）。要点：
+
+| 层 | 本仓落点 | 说明 |
+| --- | --- | --- |
+| L2 能力描述符 | `runtime-api/.../CapabilityDescriptor.kt`、`CapabilityNegotiator.kt` | `plugin.json.capabilities["linux-runtime-v2"]`；域为注册表式（`DomainDescriptor`），`implemented` / `plannedFeatures` 如实区分「已实现 / 规划中」；协商给出放行 / 降级 / 预览档 / 拒绝 |
+| L3 扩展点契约 | `runtime-api/.../ExtensionContract.kt` | `ExtensionPointType` 十类封顶、`ExtensionDeclaration`、`SlotDescriptor.DEFAULT` 六槽位（含非界面的 `service`）；本插件声明五个面板扩展点 |
+| L1 常驻子态 | `runtime-api/.../ResidentModels.kt`、`session/.../ResidencyEngine.kt` | 常驻是 READY 的可逆子态（顶层状态恒为 10 态）；`SessionGate` 增 `ENTER_RESIDENT` / `EXIT_RESIDENT` / `RESTORE`（仅 READY）；有界重启（15s ×2 封顶 300s，最多 5 次） |
+| 错误码 | `runtime-api/.../AbyssErrorCodes.kt` | v1 稳定档 43 条原样保留；新增 `E_DOMAIN_UNAVAILABLE` 与 `X_EXT_*` / `X_NEG_*` / `X_RES_*` |
+| 会话打开 | `RuntimeKernel.openSession` | 经协商器裁决；QEMU 返回 `E_VM_TCG_UNAVAILABLE`、UML 返回 `E_DOMAIN_UNAVAILABLE`（引擎随 M1 接入） |
+| 扩展点界面 | `ui/MainActivity` | `ACTION_EXTENSION_OPEN` + `extensionId` → 对应页签（`singleTop`，经 `onNewIntent` 切换） |
+
+兼容纪律：`minHost` 保持 2；v1 描述由 `tools/capability_compat.py` 对照冻结基线逐字节守护；
+`plugin.json` 的 v3 增量只有 `manifestVersion` / `negotiation` / `extensions` 三个顶层键，
+`tools/migrate_v3.py` 保证迁移幂等且可反向回滚。

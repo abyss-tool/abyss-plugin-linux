@@ -90,7 +90,20 @@ object SessionGate {
         DEGRADE_GUIDE("degrade.guide"),
         STATE_QUERY("state.query"),
         CLOSE("close"),
+
+        // ── v3 契约族增量（FR-004 · AC-005）：常驻为 READY 的可逆子态 ──────
+        /** 进入常驻（READY → READY + resident）。 */
+        ENTER_RESIDENT("resident.enter"),
+
+        /** 退出常驻（READY + resident → READY；I-3）。 */
+        EXIT_RESIDENT("resident.exit"),
+
+        /** 快照 / 唤醒恢复（瞬态；失败回落 DEGRADED，I-2）。 */
+        RESTORE("resident.restore"),
     }
+
+    /** 常驻子态的三个操作（只在 READY 放行；其余非终态一律 `X_RES_NOT_RESIDENT`）。 */
+    val RESIDENT_OPS: Set<Op> = setOf(Op.ENTER_RESIDENT, Op.EXIT_RESIDENT, Op.RESTORE)
 
     private val gates: Map<SessionState, Set<Op>> = buildMap {
         put(SessionState.UNINITIALIZED, setOf(Op.PROGRESS_QUERY, Op.STATE_QUERY))
@@ -103,9 +116,13 @@ object SessionGate {
         )
         put(
             SessionState.READY,
-            setOf(Op.EXEC, Op.PTY, Op.FILE_IN, Op.FILE_OUT, Op.PROGRESS_QUERY, Op.STATE_QUERY, Op.CLOSE),
+            setOf(
+                Op.EXEC, Op.PTY, Op.FILE_IN, Op.FILE_OUT, Op.PROGRESS_QUERY, Op.STATE_QUERY, Op.CLOSE,
+                Op.ENTER_RESIDENT, Op.EXIT_RESIDENT, Op.RESTORE,
+            ),
         )
-        // BUSY：并发第二个 exec → E_CONCURRENT_LIMIT（ARC-101 AC-004）
+        // BUSY：并发第二个 exec → E_CONCURRENT_LIMIT（ARC-101 AC-004）；
+        // 常驻不因 BUSY 消除（I-1），但常驻的进入 / 退出 / 恢复须等任务结束回到 READY。
         put(SessionState.BUSY, setOf(Op.PROGRESS_QUERY, Op.STATE_QUERY, Op.CLOSE))
         put(SessionState.UNAVAILABLE, setOf(Op.PROGRESS_QUERY, Op.STATE_QUERY, Op.CLOSE))
         put(SessionState.CLOSING, setOf(Op.STATE_QUERY))
@@ -118,6 +135,7 @@ object SessionGate {
             state == SessionState.CLOSED || state == SessionState.CLOSING -> "E_SESSION_CLOSED"
             state == SessionState.BUSY && op == Op.EXEC -> "E_CONCURRENT_LIMIT"
             state == SessionState.UNAVAILABLE -> "E_RUNTIME_UNAVAILABLE"
+            op in RESIDENT_OPS -> "X_RES_NOT_RESIDENT"
             else -> "E_SESSION_CLOSED" // 未就绪态的构建动作（ASSET_*/PROBING/DEGRADED）
         }
         else -> null

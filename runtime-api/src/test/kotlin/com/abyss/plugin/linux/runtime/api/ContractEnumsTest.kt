@@ -17,12 +17,14 @@ import org.junit.Test
 class ContractEnumsTest {
 
     @Test
-    fun `双执行域枚举完整`() {
-        assertEquals(2, RuntimeDomain.entries.size)
+    fun `执行域枚举完整（v1 双域 + v3 增量 UML）`() {
+        assertEquals(3, RuntimeDomain.entries.size)
         assertEquals("PROOT_USERLAND", RuntimeDomain.PROOT_USERLAND.id)
         assertEquals("QEMU_VM", RuntimeDomain.QEMU_VM.id)
+        assertEquals("UML_GUEST", RuntimeDomain.UML_GUEST.id)
         assertEquals("shared-android", RuntimeDomain.PROOT_USERLAND.kernel)
         assertEquals("guest-linux", RuntimeDomain.QEMU_VM.kernel)
+        assertEquals("guest-uml", RuntimeDomain.UML_GUEST.kernel)
     }
 
     @Test
@@ -53,6 +55,24 @@ class ContractEnumsTest {
             fail("非法 capability id 应被拒绝")
         } catch (expected: IllegalArgumentException) {
         }
+    }
+
+    @Test
+    fun `能力特性 11 项 - v1 稳定档 7 项 + v3 增量 4 项`() {
+        assertEquals(11, Feature.entries.size)
+        assertEquals(7, Feature.V1.size)
+        assertEquals(
+            listOf("RESIDENT_SESSION", "REAL_KERNEL", "PRIVATE_NETSTACK", "SERVICE_LIFECYCLE"),
+            Feature.entries.drop(7).map { it.id },
+        )
+        // QEMU 矩阵显式列举：新增枚举不得被静默并入「已支持」
+        assertEquals(Feature.V1, QEMU_SUPPORTED_FEATURES)
+        // UML：真内核 + 独立网络栈，但无快照（LIN-006 FR-010）
+        assertTrue(Feature.REAL_KERNEL in UML_SUPPORTED_FEATURES)
+        assertTrue(Feature.SNAPSHOT !in UML_SUPPORTED_FEATURES)
+        assertTrue(Feature.VNC !in UML_SUPPORTED_FEATURES)
+        assertEquals(2, CapabilityId.REGISTERED.size)
+        assertEquals(2, CapabilityId.LINUX_RUNTIME_V2.major)
     }
 
     @Test
@@ -147,6 +167,55 @@ class AbyssErrorCodesTest {
             fail("自由文本错误码必须被拒绝（DC-102 FR-004）")
         } catch (expected: IllegalArgumentException) {
             assertTrue(expected.message!!.contains("DC-102"))
+        }
+    }
+}
+
+/** v3 契约族错误码分级（FR-006 · AC-008）：E_* 契约码保持不动，X_EXT_/X_NEG_/X_RES_ 分级登记。 */
+class V3ErrorCodesTest {
+
+    @Test
+    fun `v1 稳定档 43 条 E 码原样保留`() {
+        val v1 = AbyssErrorCodes.ALL.take(AbyssErrorCodes.V1_COUNT)
+        assertEquals(43, v1.size)
+        assertTrue(v1.all { it.code.startsWith("E_") })
+        assertTrue(v1.all { it.code != "E_DOMAIN_UNAVAILABLE" })
+    }
+
+    @Test
+    fun `X 分级码全部登记且前缀归类正确`() {
+        val x = AbyssErrorCodes.ALL.filter { it.code.startsWith("X_") }
+        assertEquals(
+            setOf(
+                "X_EXT_SLOT_DENIED", "X_EXT_TYPE_UNKNOWN", "X_EXT_DUPLICATE_ID", "X_EXT_UNAVAILABLE",
+                "X_EXT_SLOT_FULL", "X_EXT_HOST_API_TOO_LOW", "X_EXT_SIGNATURE_UNVERIFIED",
+                "X_EXT_DISPLAY_BRIDGE_UNAVAILABLE", "X_NEG_HOST_API_DEGRADED", "X_NEG_PROVISIONAL",
+                "X_RES_RESTART_EXHAUSTED", "X_RES_NOT_RESIDENT", "X_RES_RESTORE_FAILED",
+            ),
+            x.map { it.code }.toSet(),
+        )
+        assertTrue(x.all { code -> AbyssErrorCodes.isRegistered(code.code) })
+        assertTrue(x.all { it.hint.isNotBlank() })
+        // 常驻耗尽 / 槽位拒绝 / 签名未验：不得给「重试」按钮（禁止无限重试）
+        assertFalse(AbyssErrorCodes.isRecoverable("X_RES_RESTART_EXHAUSTED"))
+        assertFalse(AbyssErrorCodes.isRecoverable("X_EXT_SLOT_DENIED"))
+        assertFalse(AbyssErrorCodes.isRecoverable("X_EXT_SIGNATURE_UNVERIFIED"))
+        assertTrue(AbyssErrorCodes.isRecoverable("X_NEG_HOST_API_DEGRADED"))
+    }
+
+    @Test
+    fun `E_DOMAIN_UNAVAILABLE 已登记且不可自动重试`() {
+        assertTrue(AbyssErrorCodes.isRegistered("E_DOMAIN_UNAVAILABLE"))
+        assertFalse(AbyssErrorCodes.isRecoverable("E_DOMAIN_UNAVAILABLE"))
+    }
+
+    @Test
+    fun `Diagnostic 表内校验对 X 码同样生效`() {
+        Diagnostic.of("X_EXT_SLOT_DENIED").requireRegistered()
+        try {
+            Diagnostic.of("X_EXT_NOT_REGISTERED").requireRegistered()
+            fail("未登记的 X 码必须 fail-closed")
+        } catch (expected: IllegalArgumentException) {
         }
     }
 }

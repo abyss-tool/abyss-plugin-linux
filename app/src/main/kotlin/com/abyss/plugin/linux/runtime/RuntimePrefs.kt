@@ -1,0 +1,48 @@
+package com.abyss.plugin.linux.runtime
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.abyss.plugin.linux.asset.ApkMirror
+
+/**
+ * 面板设置的持久化载体（SharedPreferences）。
+ *
+ * 修复「安装 → 启动 → 运行」走查发现的缺陷：镜像源 / 优先 Shizuku / 保留工作区
+ * 三个开关原先只存在于 [RuntimeKernel] 的内存字段里，进程被系统回收后全部
+ * 回到默认值 —— 用户明明切到了清华源，下次打开又变回官方源。
+ *
+ * 只存四类原子的用户偏好，不存任何会话数据与命令正文（SEC-009 数据最小化）。
+ */
+internal class RuntimePrefs(context: Context) {
+
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+
+    /** apk 镜像源（按 [ApkMirror.id] 持久化；未知值回退官方源，不猜）。 */
+    var mirror: ApkMirror
+        get() = ApkMirror.entries.firstOrNull { it.id == prefs.getString(KEY_MIRROR, null) } ?: ApkMirror.OFFICIAL
+        set(value) {
+            prefs.edit().putString(KEY_MIRROR, value.id).apply()
+        }
+
+    /** 自检时优先使用 Shizuku（ADB shell 身份，不支持交互终端）。 */
+    var preferShell: Boolean
+        get() = prefs.getBoolean(KEY_PREFER_SHELL, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_PREFER_SHELL, value).apply()
+        }
+
+    /** 会话关闭后保留工作区文件。 */
+    var keepWorkspace: Boolean
+        get() = prefs.getBoolean(KEY_KEEP_WORKSPACE, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_KEEP_WORKSPACE, value).apply()
+        }
+
+    companion object {
+        const val FILE_NAME: String = "abyss_linux_runtime"
+        const val KEY_MIRROR: String = "mirror"
+        const val KEY_PREFER_SHELL: String = "prefer_shell"
+        const val KEY_KEEP_WORKSPACE: String = "keep_workspace"
+    }
+}

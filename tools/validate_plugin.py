@@ -11,11 +11,24 @@ Linux 插件（引擎级 · HOST_API v2）新增校验项：
     grantTtlSec ≤ 300）
   - assetChannel 指向本仓 assets/index.json（abyss-asset-v1 通道）
   - depends（若声明）逐条形态校验（本插件当前不声明任何依赖）
+
+v3 契约族增量（Abyss Substratum M0，向后兼容）：
+  - `manifestVersion = 3` / `negotiation` / `extensions[]`（扩展声明交给
+    extension_point_lint 校验；迁移由 migrate_v3.py 保证幂等）；
+  - provides 可同时声明 `linux-runtime-v1`（稳定，描述不变）与
+    `linux-runtime-v2`（协商 + 扩展点，hostApi = 3，引擎尚未实现的域以
+    implemented=false 如实标注）；
+  - `minHost` **保持 2**：v2 宿主仍可安装并使用 v1 能力，v3 增量按扩展声明的
+    minHostApi 协商 —— 不把「宿主升级」转嫁成用户的安装门槛。
 """
 import json
 import re
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import capability_compat
+import extension_point_lint
 
 SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
 REQUIRED = ("id", "name", "repo", "category", "version", "minApp", "summary")
@@ -97,7 +110,14 @@ else:
         if not isinstance(item.get("stable", True), bool):
             fail(f"provides[{cap}].stable 应为布尔")
     if "linux-runtime-v1" not in caps:
-        fail("provides 必须包含 linux-runtime-v1（当前唯一注册能力）")
+        fail("provides 必须包含 linux-runtime-v1（稳定档能力，旧消费方的依赖锚点）")
+    unknown = caps - {"linux-runtime-v1", "linux-runtime-v2"}
+    if unknown:
+        fail(f"provides 含未注册能力 → {sorted(unknown)}（已注册：linux-runtime-v1 / linux-runtime-v2）")
+    if "linux-runtime-v2" in caps:
+        item = next(i for i in provides if i.get("capability") == "linux-runtime-v2")
+        if item.get("stable") is not False:
+            fail("provides[linux-runtime-v2].stable 必须为 false（预览档，契约冻结前不得标稳定）")
 
 # ── capabilities 能力描述（DC-101 §2）────────────────────────────────
 capabilities = manifest.get("capabilities")
@@ -143,6 +163,10 @@ else:
             fail("auth.shizuku 必须为 ownAuth")
         if desc.get("hostApi") != 2:
             fail("capabilities.linux-runtime-v1.hostApi 必须为 2")
+
+# ── v3 契约族：扩展声明 / 协商 / v2 描述符 / v1 冻结（M0）──────────────
+errors.extend(extension_point_lint.validate_manifest(manifest))
+errors.extend(capability_compat.check(manifest))
 
 # ── depends（本插件为纯提供方；若未来声明则逐条校验）────────────────
 depends = manifest.get("depends")

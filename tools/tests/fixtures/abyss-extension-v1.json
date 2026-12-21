@@ -1,0 +1,91 @@
+{
+  "schema": "abyss-extension-v1",
+  "extensions": [
+    {
+      "id": "abyss-plugin-linux.status",
+      "type": "WORKSPACE_PANEL",
+      "provides": "status",
+      "slot": "workspace",
+      "version": "1.0.0",
+      "requiresFeatures": [
+        "EXEC"
+      ],
+      "requiresCapabilities": [
+        "linux-runtime-v1"
+      ],
+      "minHostApi": 3,
+      "rank": 10,
+      "title": "环境状态",
+      "iconKey": "linux_status",
+      "activity": "com.abyss.plugin.linux.ui.MainActivity"
+    },
+    {
+      "id": "abyss-plugin-linux.terminal",
+      "type": "TERMINAL_BACKEND",
+      "provides": "pty",
+      "slot": "terminal",
+      "version": "1.0.0",
+      "requiresFeatures": [
+        "PTY"
+      ],
+      "requiresCapabilities": [
+        "linux-runtime-v1"
+      ],
+      "minHostApi": 3,
+      "rank": 10,
+      "title": "交互终端",
+      "iconKey": "linux_terminal",
+      "activity": "com.abyss.plugin.linux.ui.MainActivity"
+    },
+    {
+      "id": "abyss-plugin-linux.packages",
+      "type": "WORKSPACE_PANEL",
+      "provides": "apk",
+      "slot": "panel",
+      "version": "1.0.0",
+      "requiresFeatures": [
+        "PKG_INSTALL"
+      ],
+      "requiresCapabilities": [
+        "linux-runtime-v1"
+      ],
+      "minHostApi": 3,
+      "rank": 20,
+      "title": "软件包",
+      "iconKey": "linux_packages",
+      "activity": "com.abyss.plugin.linux.ui.MainActivity"
+    },
+    {
+      "id": "abyss-plugin-linux.files",
+      "type": "FILE_SYSTEM",
+      "provides": "workspace-files",
+      "slot": "panel",
+      "version": "1.0.0",
+      "requiresFeatures": [
+        "FILE_IO"
+      ],
+      "requiresCapabilities": [
+        "linux-runtime-v1"
+      ],
+      "minHostApi": 3,
+      "rank": 30,
+      "title": "文件",
+      "iconKey": "linux_files",
+      "activity": "com.abyss.plugin.linux.ui.MainActivity"
+    },
+    {
+      "id": "abyss-plugin-linux.about",
+      "type": "SETTINGS_SECTION",
+      "provides": "about",
+      "slot": "settings",
+      "version": "1.0.0",
+      "requiresFeatures": [],
+      "requiresCapabilities": [],
+      "minHostApi": 3,
+      "rank": 90,
+      "title": "关于与许可",
+      "iconKey": "linux_about",
+      "activity": "com.abyss.plugin.linux.ui.MainActivity"
+    }
+  ]
+}

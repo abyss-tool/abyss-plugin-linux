@@ -1,0 +1,96 @@
+{
+  "capability": "linux-runtime-v2",
+  "provider": "abyss-plugin-linux",
+  "since": "0.5.0",
+  "stable": false,
+  "hostApi": 3,
+  "domains": [
+    {
+      "id": "PROOT_USERLAND",
+      "kernel": "shared-android",
+      "coldStartMs": 8000,
+      "features": [
+        "EXEC",
+        "PTY",
+        "FILE_IO",
+        "PKG_INSTALL"
+      ],
+      "plannedFeatures": [
+        "PORT_FORWARD",
+        "RESIDENT_SESSION",
+        "SERVICE_LIFECYCLE"
+      ],
+      "assets": [
+        "rootfs",
+        "toolchain"
+      ],
+      "residentCapable": false,
+      "implemented": true,
+      "futureDomainKey": 1
+    },
+    {
+      "id": "QEMU_VM",
+      "kernel": "guest-linux",
+      "coldStartMs": 180000,
+      "features": [
+        "EXEC",
+        "PTY",
+        "FILE_IO",
+        "PKG_INSTALL",
+        "PORT_FORWARD",
+        "VNC",
+        "SNAPSHOT",
+        "RESIDENT_SESSION",
+        "REAL_KERNEL",
+        "PRIVATE_NETSTACK",
+        "SERVICE_LIFECYCLE"
+      ],
+      "assets": [
+        "image"
+      ],
+      "residentCapable": true,
+      "implemented": false,
+      "futureDomainKey": 1
+    },
+    {
+      "id": "UML_GUEST",
+      "kernel": "guest-uml",
+      "coldStartMs": 20000,
+      "features": [
+        "EXEC",
+        "PTY",
+        "FILE_IO",
+        "PKG_INSTALL",
+        "PORT_FORWARD",
+        "RESIDENT_SESSION",
+        "REAL_KERNEL",
+        "PRIVATE_NETSTACK",
+        "SERVICE_LIFECYCLE"
+      ],
+      "assets": [
+        "image"
+      ],
+      "residentCapable": true,
+      "implemented": false,
+      "futureDomainKey": 1
+    }
+  ],
+  "arch": [
+    "arm64"
+  ],
+  "limits": {
+    "maxMemoryMb": 2048,
+    "maxExecTimeoutSec": 1800,
+    "maxOutputBytes": 1048576,
+    "maxConcurrentExec": 1,
+    "defaultQuotaGb": 8
+  },
+  "auth": {
+    "shizuku": "ownAuth",
+    "grantTtlSec": 300,
+    "mediator": "PluginBroker"
+  },
+  "futureField": {
+    "unknown": true
+  }
+}

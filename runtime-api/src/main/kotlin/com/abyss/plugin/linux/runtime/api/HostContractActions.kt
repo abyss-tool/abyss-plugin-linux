@@ -24,6 +24,18 @@ object HostContractActions {
     /** manifest 中能力声明键（HOST_API v2：PluginBroker 能力发现）。 */
     const val META_CAPABILITIES: String = "com.abyss.tools.plugin.CAPABILITIES"
 
-    /** 宿主插件 API 版本（v2：依赖解析 + 能力绑定）。 */
+    /** 宿主拉起某个扩展点界面的动作串（插件 Activity 以 `extensionId` extra 路由到对应面板）。 */
+    const val ACTION_EXTENSION_OPEN: String = "com.abyss.tools.plugin.action.EXTENSION_OPEN"
+
+    /** [ACTION_EXTENSION_OPEN] 的扩展点 id extra 键。 */
+    const val EXTRA_EXTENSION_ID: String = "com.abyss.tools.plugin.EXTENSION_ID"
+
+    /** 本运行时兼容的最低宿主 API（v2：依赖解析 + 能力绑定；v1 宿主 fail-closed）。 */
     const val HOST_API_VERSION: Int = 2
+
+    /** HOST_API v3：+ 能力协商（NegotiationPolicy）+ 扩展点（abyss-extension-v1）+ 域注册表描述符。 */
+    const val HOST_API_VERSION_V3: Int = 3
+
+    /** 本运行时实际对外声明的宿主 API 版本（RuntimeInfo.hostApi 的来源）。 */
+    const val RUNTIME_HOST_API: Int = HOST_API_VERSION_V3
 }

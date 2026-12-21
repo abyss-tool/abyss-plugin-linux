@@ -18,7 +18,7 @@ data class SessionSpec(
     val allowDomainFallback: Boolean = true,
     /** PROOT_USERLAND 用。 */
     val rootfsId: String? = null,
-    /** QEMU_VM 用。 */
+    /** QEMU_VM（qcow2 镜像）/ UML_GUEST（ext4 磁盘）用。 */
     val imageId: String? = null,
     val workspaceSizeMb: Int = DEFAULT_WORKSPACE_MB,
     val env: Map<String, String> = emptyMap(),
@@ -38,6 +38,7 @@ data class SessionSpec(
             val supported = when (preferredDomain) {
                 RuntimeDomain.PROOT_USERLAND -> PROOT_SUPPORTED_FEATURES
                 RuntimeDomain.QEMU_VM -> QEMU_SUPPORTED_FEATURES
+                RuntimeDomain.UML_GUEST -> UML_SUPPORTED_FEATURES
             }
             require(f in supported) {
                 "域 ${preferredDomain.id} 不支持特性 ${f.id}（E_FEATURE_UNSUPPORTED，禁止隐藏失败）"
@@ -47,6 +48,10 @@ data class SessionSpec(
         when (preferredDomain) {
             RuntimeDomain.QEMU_VM -> requireNotNull(imageId) {
                 "QEMU_VM 会话必须声明 imageId（执行域资产）"
+            }
+            // LIN-006：UML 以一份 ext4 磁盘作为根文件系统，同样必须声明镜像资产。
+            RuntimeDomain.UML_GUEST -> requireNotNull(imageId) {
+                "UML_GUEST 会话必须声明 imageId（ext4 磁盘镜像，执行域资产）"
             }
             RuntimeDomain.PROOT_USERLAND -> Unit
         }

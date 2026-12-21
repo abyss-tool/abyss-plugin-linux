@@ -2,6 +2,24 @@
 
 > 遵循「一版一条」纪律：每个发布版本一个 `## v*` 条目。
 
+## v0.5.0（2026-12-21）
+
+**Abyss Substratum（深渊基岩）M0：v3 契约族落地 —— 能力描述符 / 协商 / 扩展点 / 常驻子态 / 错误码分级，并修复「安装 → 启动 → 运行」走查缺陷**（HOST_API v3；`minHost` 保持 2，v1 能力描述逐字节不变）。
+
+- **能力描述符（FR-001）**：`:runtime-api` 新增 `CapabilityDescriptor` / `DomainDescriptor`（注册表式执行域）与 `CapabilityDescriptorParser`。`plugin.json` 在保留 `capabilities["linux-runtime-v1"]` 的同时新增 `capabilities["linux-runtime-v2"]`（`hostApi = 3`），`provides` 同时声明 `linux-runtime-v1`（稳定）与 `linux-runtime-v2`（预览）。QEMU / UML 两个尚未随版本提供的域以 `implemented = false` 如实标注，`plannedFeatures` 标出规划中特性，不再把声明能力伪装成可用能力。
+- **协商替代硬拒（FR-005）**：`CapabilityNegotiator` 给出放行 / 降级 / 预览档 / 拒绝四种结论；降级必附可用能力清单（`X_NEG_HOST_API_DEGRADED`），未提供特性点名拒绝（`E_FEATURE_UNSUPPORTED` / `E_DOMAIN_UNAVAILABLE`）。`RuntimeKernel.openSession` 改经协商器裁决，QEMU 沿用 `E_VM_TCG_UNAVAILABLE`，消费方按码路由不受影响。
+- **扩展点契约（FR-002）**：`ExtensionPointType` 十类白名单封顶、`ExtensionDeclaration` / `SlotDescriptor`（六个槽位，含非界面扩展点专用的 `service` 槽）。本插件以 `plugin.json.extensions[]` 声明五个扩展点（环境状态 / 交互终端 / 软件包 / 文件 / 关于与许可），面板 `MainActivity` 支持 `ACTION_EXTENSION_OPEN` + `extensionId` 直接打开对应面板。
+- **常驻子态（FR-004）**：`ResidentMeta` / `PortRule`（仅回环 + 高位端口）/ `BackoffPolicy`（15s ×2 封顶 300s）。常驻是 READY 的可逆子态，顶层状态恒为 10 态；`SessionGate` 新增 `ENTER_RESIDENT` / `EXIT_RESIDENT` / `RESTORE` 三个操作（仅 READY 放行），`:session` 新增 `ResidencyEngine`（有界重启，耗尽报 `X_RES_RESTART_EXHAUSTED` 并停止自动重启）。单测以 10 态 × 13 操作 = 130 格逐格断言门禁矩阵。
+- **错误码分级（FR-006）**：`AbyssErrorCodes` 新增 `E_DOMAIN_UNAVAILABLE` 与 `X_EXT_*` / `X_NEG_*` / `X_RES_*` 三组分级码（共 14 条），v1 稳定档 43 条原样保留。
+- **执行域**：`RuntimeDomain` 增 `UML_GUEST`（`guest-uml`），`Feature` 增 `RESIDENT_SESSION` / `REAL_KERNEL` / `PRIVATE_NETSTACK` / `SERVICE_LIFECYCLE`；QEMU 冷启动预期统一为 180000ms（收口此前 20000 与 180000 并存的口径矛盾）。
+- **面板**：新增「软件包」页签（`apk` 搜索 / 安装 / 卸载 / 已安装列表）与「文件」页签（工作区浏览、经系统文档选择器导入导出、新建目录）。终端、软件包、文件三个面板共用同一个本地会话工作区；状态页新增「重置环境」。终端在新输出到达时自动滚到底部，自检占用后台线程时自动重试连接。
+- **修复（安装 → 启动 → 运行走查）**：
+  - 镜像源、「优先使用 Shizuku」、「保留会话工作区」三项设置改为持久化（此前只存在内存里，进程被回收后全部回到默认值）。
+  - 移除未登记错误码 `E_PTY_FAILED`（违反 DC-102「错误码必须登记」），改用 `E_RUNTIME_UNAVAILABLE`。
+- **门禁与迁移**：新增 `tools/extension_point_lint.py`（扩展声明 schema / 类型与槽位白名单）、`tools/capability_compat.py`（v1 描述冻结基线 + v2 描述符夹具镜像 + 未知键前向兼容）、`tools/migrate_v3.py`（plugin.json v2 ⇄ v3，幂等且可反向，非缺省增量拒绝回滚）、`tools/apk_size_gate.py`（APK ≤ 300MB 与逐组件体积清单），全部带 `--self-test` 并接入 CI；契约夹具落 `tools/tests/fixtures/`。
+
+> 说明：QEMU 完整系统域与 UML 真内核域仍是声明能力，打开会分别返回 `E_VM_TCG_UNAVAILABLE` 与 `E_DOMAIN_UNAVAILABLE`；常驻会话、端口转发、快照的引擎实现留待 M1。设备上的实际运行表现（ptrace 策略、Shizuku 授权、PTY、`apk` 网络）需真机验证，CI 只覆盖编译与 JVM 单元测试。
+
 ## v0.4.0（2026-12-06）
 
 **M1 运行链路打通：随包载荷 → 宿主自检 → 可用会话 → 面板终端**（HOST_API v2，能力 id 仍为 `linux-runtime-v1`）。

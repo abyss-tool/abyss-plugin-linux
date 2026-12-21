@@ -36,7 +36,9 @@ import androidx.compose.ui.unit.dp
  */
 @Composable
 internal fun TerminalTab(controller: DashboardController) {
-    LaunchedEffect(Unit) {
+    // 自检占用后台线程（busy）时稍后重试：原实现只在首次组合时尝试一次，
+    // 撞上 busy 就永远停在「终端未就绪」的转圈上，只能手动点「重连」。
+    LaunchedEffect(controller.busy, controller.terminalReady) {
         if (!controller.terminalReady && !controller.busy) controller.startTerminal()
     }
     var input by remember { mutableStateOf("") }
@@ -48,9 +50,14 @@ internal fun TerminalTab(controller: DashboardController) {
         Text("交互终端（PRoot · Alpine）", style = MaterialTheme.typography.titleMedium)
         HorizontalDivider()
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            // 新输出到达时自动滚到底部（原先停在顶部，用户要手动下滑才能看到最新一行）。
+            val scroll = rememberScrollState()
+            LaunchedEffect(controller.terminalText) {
+                scroll.scrollTo(scroll.maxValue)
+            }
             Text(
                 text = controller.terminalText.ifEmpty { "终端未就绪" },
-                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxSize().verticalScroll(scroll),
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.bodySmall,
             )

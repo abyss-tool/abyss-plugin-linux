@@ -50,6 +50,26 @@ jobs:
           chmod +x tools/scan_runtime.py
           python3 tools/scan_runtime.py
 
+      # ── v3 契约族门禁（Abyss Substratum M0）────────────────────────────
+      # extension_point_lint：扩展声明 schema + 类型（10）/ 槽位（6）白名单；
+      # capability_compat：v1 描述冻结基线 + v2 描述符夹具镜像 + 未知键兼容；
+      # migrate_v3 --check：plugin.json 是 forward 迁移的不动点（幂等）。
+      - name: Extension declarations lint (abyss-extension-v1)
+        run: python3 tools/extension_point_lint.py
+
+      - name: Capability compat gate (v1 frozen / v2 descriptor / unknown keys)
+        run: python3 tools/capability_compat.py
+
+      - name: Manifest migration idempotency (plugin.json v2 -> v3)
+        run: python3 tools/migrate_v3.py --check plugin.json
+
+      - name: Gate self-tests (bad samples must fail)
+        run: |
+          python3 tools/extension_point_lint.py --self-test
+          python3 tools/capability_compat.py --self-test
+          python3 tools/migrate_v3.py --self-test
+          python3 tools/apk_size_gate.py --self-test
+
   # ── 构建 + 纯 JVM 单测（本仓不做本地编译：全部编译验证走 GitHub
   # Actions，ubuntu-latest 自带 Android SDK cmdline-tools，Gradle 8.14
   # wrapper 自动拉取发行版 —— 与主仓 Abyss-Tools 同源矩阵）。
@@ -125,6 +145,8 @@ jobs:
             echo "$LISTING" | grep -q "$needle" || { echo "::error::APK 缺少载荷 $needle"; exit 1; }
           done
           echo "$LISTING" | grep -Eq "^assets/rootfs/alpine-minirootfs-3[.]22[.]8-aarch64[.]tar([.]gz)?$" || { echo "::error::APK 缺少根文件系统载荷"; exit 1; }
+          # 体积门禁（apk_size_gate）：签名前产物 ≤ 300MB，并输出「随包载荷 / 原生库 / DEX」分栏清单。
+          python3 tools/apk_size_gate.py "$APK" --max-mb 300
           echo "✓ 载荷入包："
           echo "$LISTING" | grep -E "assets/(engine|rootfs|licenses)/"
           NATIVE=$(echo "$LISTING" | grep -c "lib/arm64-v8a/.*\.so$" || true)

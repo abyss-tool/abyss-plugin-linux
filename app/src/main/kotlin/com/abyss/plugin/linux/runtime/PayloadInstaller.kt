@@ -9,7 +9,7 @@ import java.security.DigestInputStream
 import java.security.MessageDigest
 
 /** 应用私有目录内的运行时布局（filesDir 下）。 */
-internal class RuntimePaths(base: File) {
+internal class RuntimePaths(private val base: File) {
     val engine: File = File(base, "engine/proot")
     private val engineStamp: File = File(base, "engine/.installed")
     val rootfs: File = File(base, "${ProotDomain.ROOTFS_PARENT_DIR}/proot/rootfs")
@@ -23,6 +23,16 @@ internal class RuntimePaths(base: File) {
 
     val rootfsInstalled: Boolean
         get() = rootfsStamp.isFile && rootfsStamp.readText().trim() == BundledAssets.ROOTFS_SHA256
+
+    /**
+     * 重置：删除已解包的引擎、根文件系统、会话工作区与探测临时目录。
+     * 下次启动由 [PayloadInstaller] 重新解包并逐字节校验；不动用户的面板设置。
+     */
+    fun reset() {
+        listOf(File(base, "engine"), File(base, ProotDomain.ROOTFS_PARENT_DIR), work, prootTmp).forEach {
+            it.deleteRecursively()
+        }
+    }
 }
 
 /** 把随 APK 分发的引擎与根文件系统解到应用私有目录；根文件系统落盘前校验整包 sha256。 */
