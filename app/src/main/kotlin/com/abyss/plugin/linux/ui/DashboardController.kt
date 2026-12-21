@@ -381,17 +381,20 @@ internal class DashboardController(
     var fileLog: String = ""
         private set
 
-    fun openDirectory(relative: String) = launchFile {
+    fun openDirectory(relative: String) = launchFile { listDirectory(relative) }
+
+    /** 列举目录（在后台线程上直接调用；不可与 launchFile 嵌套 —— 忙碌标志会让嵌套调用被忽略）。 */
+    private fun listDirectory(relative: String) {
         val target = normalizeRelative(relative)
         val result = execLocal(listOf("/bin/ls", "-1Ap", "--color=never", "."), timeoutSec = FILE_TIMEOUT_SEC, cwd = target)
         if (result.exitCode != 0) {
             fileLog = "无法读取目录 /${target}"
-            return@launchFile
+            return
         }
         fileCwd = target
         fileEntries = result.output.lineSequence().filter { it.isNotBlank() }
             .map { line -> Pair(line.endsWith("/"), line.removeSuffix("/")) }
-            .sortedWith(compareBy({ !it.first }, { it.lowercase() }))
+            .sortedWith(compareBy({ !it.first }, { it.second.lowercase() }))
             .toList()
     }
 
@@ -407,7 +410,7 @@ internal class DashboardController(
         }
         pfd.use { session.writeFile(target, it, null) }
         fileLog = "已导入 /$target"
-        openDirectory(fileCwd)
+        listDirectory(fileCwd)
     }
 
     /** 导出：把工作区内文件写到系统文档选择器选定的位置（经会话 readFile）。 */
@@ -433,7 +436,7 @@ internal class DashboardController(
         val dir = joinRelative(fileCwd, segment)
         val result = execLocal(listOf("/bin/mkdir", "-p", segment), timeoutSec = FILE_TIMEOUT_SEC, cwd = fileCwd)
         fileLog = if (result.exitCode == 0) "已创建目录 /$dir" else "创建目录失败（退出码 ${result.exitCode}）"
-        openDirectory(fileCwd)
+        listDirectory(fileCwd)
     }
 
     private fun launchFile(block: () -> Unit) {

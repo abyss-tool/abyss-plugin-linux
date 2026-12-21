@@ -272,7 +272,7 @@ private fun StatusTab(controller: DashboardController, onMirrorClick: () -> Unit
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { PayloadCard(controller) }
+        item { PayloadCard(controller, onResetClick) }
         item { HostCard(controller) }
         item { DomainCard(controller.info) }
         item { ShizukuCard(controller) }
@@ -281,7 +281,7 @@ private fun StatusTab(controller: DashboardController, onMirrorClick: () -> Unit
 }
 
 @Composable
-private fun PayloadCard(controller: DashboardController) {
+private fun PayloadCard(controller: DashboardController, onResetClick: () -> Unit) {
     val info = controller.info
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
