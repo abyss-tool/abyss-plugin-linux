@@ -1,54 +1,85 @@
 # 🐧 Linux 运行环境（abyss-plugin-linux）
 
-> 深渊工具的引擎级插件：自包含 Linux 运行环境 —— PRoot 用户态（复用
-> Android 内核的 Alpine 用户空间）+ QEMU 完整系统（自带 Linux 内核）
-> 双执行域，统一 `RuntimeSession` 会话抽象，唯一持有 rootfs / 镜像 /
-> 执行引擎与 Shizuku 授权，对外提供 `linux-runtime-v1` 能力。
+> 深渊工具的引擎级插件：自包含 Linux 运行环境 —— PRoot 用户态（已落地，复用
+> Android 内核的 Alpine 用户空间）+ QEMU 完整系统 / UML 真内核（规划中）执行域，
+> 统一 `RuntimeSession` 会话抽象，唯一持有 rootfs / 镜像 / 执行引擎与 Shizuku 授权。
+> 对外提供 `linux-runtime-v1`（稳定）与 `linux-runtime-v2`（协商 + 扩展点）两个能力。
 
-状态：骨架期（v0.2.0 · HOST_API v2）。规格依据 `Abyss-Tools` 仓
-`docs/abyss-specs/11-Linux插件解耦/`（ADR-100 / ARC-100~103 /
-LIN-001~005 / DC-100~102 等 23 份子规格）。
+状态：**v0.5.0 · Abyss Substratum M0 已落地**（HOST_API v3 契约族；`minHost = 2`，
+旧宿主仍可安装并使用 v1 能力）。设计规格见 [docs/substratum/](docs/substratum/README.md)，
+进度台账见 [Abyss-Tools#345](https://github.com/abyss-tool/Abyss-Tools/issues/345)。
 
 ## 定位
 
-- **唯一引擎持有方**：应用构建器等消费方经宿主 `PluginBroker` 中介依赖
-  本插件（`depends` 声明 + 受限 `ILinuxSession` 代理），永不直连。
-- **双执行域**：`PROOT_USERLAND`（冷启动 ≤8s）默认；`QEMU_VM`（冷启动
-  ≤180s）为显切换的兼容域。切域 = 关旧会话 + 开新会话（用户确认）。
-- **资产通道**：rootfs / 镜像 / 工具链走 `abyss-asset-v1` 大资产通道
-  （分卷 sha256 + 整像 sha256 + 断点续传 + 8GB 配额），与
-  `abyss-patch-v1` 数据补丁通道严格分离。
+- **唯一引擎持有方**：应用构建器等消费方经宿主 `PluginBroker` 中介依赖本插件
+  （`depends` 声明 + `SessionGrant`），永不直连。
+- **执行域**：`PROOT_USERLAND`（默认，已落地）；`QEMU_VM` / `UML_GUEST` 为规格已声明、
+  引擎尚未随版本提供的域 —— 能力描述符以 `implemented = false` 如实标注，打开会话会
+  返回带错误码的人话结论，不假装可用。
+- **能力协商**：宿主 API 不足时不再一律硬拒，`negotiation = DEGRADE` 会给出稳定档能力清单
+  （`X_NEG_HOST_API_DEGRADED`）；未提供的特性点名拒绝。
+- **扩展点**：本插件以 `plugin.json.extensions[]`（`abyss-extension-v1`）向宿主声明五个面板：
+  环境状态 / 交互终端 / 软件包 / 文件 / 关于与许可。宿主经 `ACTION_EXTENSION_OPEN` +
+  `extensionId` 可直接打开对应面板。
 - **Shizuku 统一授权**：本插件一次授权（per-app），消费方不再单独申请。
 
 ## 仓库结构
 
 ```
-plugin.json                插件 manifest（v2：provides/depends/capabilities/assetChannel）
-assets/index.json          abyss-asset-v1 资产清单（rootfs / 镜像 / 工具链）
+plugin.json                插件 manifest（v3：manifestVersion / negotiation / extensions + 双能力描述）
+assets/index.json          abyss-asset-v1 资产清单（rootfs / 镜像 / 工具链，当前为空）
 patches/index.json         数据补丁通道（仅小数据，abyss-plugin-patches-v1）
-tools/                     validate_plugin / validate_assets / make_patch / publish_patch
-docs/ARCHITECTURE.md       架构（底座章节自 app-builder 迁入 + 双执行域扩写）
+docs/substratum/           方案文档（设计规格 / 验收规格 / 深度研究报告 / 配图）
+docs/ARCHITECTURE.md       架构（三进程边界、执行域、模块地图、v3 契约族）
+tools/                     门禁与迁移脚本（见下）
+tools/tests/fixtures/      契约夹具（v1 冻结基线 / v2 描述符镜像 / 扩展声明样例）
 :app / :runtime-api / :session / :asset / :probe / :shizuku /
-:domain-proot / :domain-qemu   Gradle 模块（见 docs/ARCHITECTURE.md 模块地图）
+:domain-proot / :domain-qemu   Gradle 模块
 ```
 
-详细路线见 [ROADMAP.md](ROADMAP.md)；设计规格见主仓规格集。
+详细路线见 [ROADMAP.md](ROADMAP.md)。
 
-## 面板与运行链路（v0.4.0）
+## 面板与运行链路（v0.5.0）
 
-安装本插件后，在插件中心打开「Linux 运行环境」即可进入面板。面板有三个页签：
+安装本插件后，在插件中心打开「Linux 运行环境」即可进入面板。面板有五个页签：
 
-- **状态**：内置 PRoot 引擎与 Alpine 根文件系统是否就绪、当前执行宿主（应用沙箱 / Shizuku / 受阻）及自检结论、Shizuku 授权入口、apk 镜像源切换、「优先使用 Shizuku」与「保留会话工作区」开关。
-- **终端**：一个直接读写 PTY 的交互终端，可以输入命令、发送 Ctrl-C、清屏和重连。
+- **状态**：内置 PRoot 引擎与 Alpine 根文件系统是否就绪、当前执行宿主（应用沙箱 / Shizuku / 受阻）
+  及自检结论、执行域清单（已落地 / 规划分行如实标注）、Shizuku 授权入口、apk 镜像源切换、
+  「优先使用 Shizuku」与「保留会话工作区」开关，以及「重置环境」。
+- **终端**：直接读写 PTY 的交互终端，可输入命令、发送 Ctrl-C、清屏和重连；新输出自动滚动到底部。
+- **软件包**：`apk` 的可视化操作 —— 搜索、安装、卸载与已安装列表。
+- **文件**：浏览会话工作区（容器内 `/workspace`），经系统文档选择器导入 / 导出文件、新建目录。
 - **关于**：版本与组件许可。
+
+终端、软件包、文件三个面板共用同一个本地会话工作区：在「文件」里导入的文件会立刻出现在
+终端的 `/workspace` 里。设置（镜像源等）会持久保存，进程被系统回收后不会回到默认值。
 
 ### 一次会话是怎么跑起来的
 
-1. **安装载荷**：首次启动把 APK 内的 PRoot 引擎与根文件系统解包到应用私有目录，整包 sha256 校验通过才落盘。
-2. **宿主自检**：先在应用沙箱内拉起引擎执行一次 `echo`；成功就用沙箱（支持交互终端）。沙箱内 ptrace 被系统拦截时，改由 Shizuku 的 ADB shell 身份部署同一份载荷并代为派生进程（不支持交互终端）。两者都不可用时，面板给出带错误码的恢复指引。
-3. **打开会话**：其他插件经深渊工具主壳申请会话，主壳签发有效期不超过 300 秒的 grant；插件用 grant 打开会话后，可以执行命令、读写工作区文件，或在支持 PTY 的宿主上打开终端。
-4. **执行命令**：命令以 argv 数组传入，工作目录限定在会话工作区（容器内 `/workspace`）；同一会话同时只运行一个命令，输出超限会如实标注为已截断。
+1. **安装载荷**：首次启动把 APK 内的 PRoot 引擎与根文件系统解包到应用私有目录，整包 sha256
+   校验通过才落盘（「重置环境」会清除它们并在下次启动重新解包）。
+2. **宿主自检**：先在应用沙箱内拉起引擎执行一次 `echo`；成功就用沙箱（支持交互终端）。沙箱内
+   ptrace 被系统拦截时，改由 Shizuku 的 ADB shell 身份部署同一份载荷并代为派生进程（不支持
+   交互终端）。两者都不可用时，面板给出带错误码的恢复指引。
+3. **能力协商与打开会话**：其他插件经深渊工具主壳申请会话，主壳签发有效期不超过 300 秒的
+   grant；底座按 v3 能力描述符协商（域是否已实现、特性是否提供、宿主 API 是否满足）后开会话。
+4. **执行命令**：命令以 argv 数组传入，工作目录限定在会话工作区（容器内 `/workspace`）；
+   同一会话同时只运行一个命令，输出超限会如实标注为已截断。
+
+## 门禁与迁移工具（全部带 `--self-test`，已接入 CI）
+
+| 工具 | 作用 |
+|---|---|
+| `tools/validate_plugin.py` | manifest / CHANGELOG / 补丁通道一致性；v3 字段；v1 描述冻结；扩展声明 |
+| `tools/extension_point_lint.py` | `abyss-extension-v1` 扩展声明：类型白名单（10）/ 槽位白名单（6）/ 形态 |
+| `tools/capability_compat.py` | v1 描述与冻结基线逐字节一致、v2 描述符与夹具一致、未知键前向兼容 |
+| `tools/migrate_v3.py` | plugin.json v2 ⇄ v3 结构迁移（幂等、可反向；非缺省增量拒绝回滚） |
+| `tools/apk_size_gate.py` | APK ≤ 300MB，输出随包载荷 / 原生库 / DEX 分栏体积清单 |
+
+本仓不做本地编译验证：编译与单测以 GitHub Actions `Plugin CI` 为准。
 
 ### 验证范围
 
-CI 覆盖编译、JVM 单元测试、插件清单与许可门禁。PRoot 在真机上的运行表现（各 ROM 的 ptrace 策略、Shizuku 授权流程、PTY 交互）需要在设备上验证。
+CI 覆盖编译、JVM 单元测试（含 10 态 × 13 操作的会话门禁全矩阵）、插件清单 / 扩展声明 /
+契约兼容 / 体积门禁。PRoot 在真机上的运行表现（各 ROM 的 ptrace 策略、Shizuku 授权流程、
+PTY 交互、`apk` 联网）需要在设备上验证。
