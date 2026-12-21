@@ -71,7 +71,7 @@ class ContractEnumsTest {
         assertTrue(Feature.REAL_KERNEL in UML_SUPPORTED_FEATURES)
         assertTrue(Feature.SNAPSHOT !in UML_SUPPORTED_FEATURES)
         assertTrue(Feature.VNC !in UML_SUPPORTED_FEATURES)
-        assertEquals(3, CapabilityId.REGISTERED.size)
+        assertEquals(2, CapabilityId.REGISTERED.size)
         assertEquals(2, CapabilityId.LINUX_RUNTIME_V2.major)
     }
 

@@ -181,6 +181,9 @@ object CapabilityDescriptorParser {
         val element = json.parseToJsonElement(raw)
         require(element is JsonObject) { "capabilities 应为对象（能力 id → 描述）" }
         return element.entries.mapNotNull { (key, value) ->
+            // 只解析 Linux 运行时能力（`linux-runtime-v*`）：其余能力（如 antivirus-engine-v1）
+            // 的描述结构由各自提供方定义，不是本解析器的职责 —— 跳过而非误判为坏数据。
+            if (!key.startsWith("linux-runtime-v")) return@mapNotNull null
             val id = runCatching { CapabilityId(key) }.getOrNull() ?: return@mapNotNull null
             val text = value.toString()
             // 一旦出现 v2 专有键，就只按 v2 描述符解析（坏数据直接抛，不回落 v1 把扩展声明静默丢掉）；
