@@ -9,10 +9,16 @@ import com.abyss.plugin.linux.domain.proot.ProcessSpawner
 import com.abyss.plugin.linux.domain.proot.ProotDomain
 import com.abyss.plugin.linux.domain.proot.SandboxSpawner
 import com.abyss.plugin.linux.probe.EngineProbe
+import com.abyss.plugin.linux.runtime.api.CapabilityDescriptor
+import com.abyss.plugin.linux.runtime.api.CapabilityNegotiator
+import com.abyss.plugin.linux.runtime.api.CapabilityId
 import com.abyss.plugin.linux.runtime.api.Diagnostic
 import com.abyss.plugin.linux.runtime.api.DomainInfo
+import com.abyss.plugin.linux.runtime.api.DomainDescriptor
 import com.abyss.plugin.linux.runtime.api.Feature
+import com.abyss.plugin.linux.runtime.api.HostContractActions
 import com.abyss.plugin.linux.runtime.api.RuntimeDomain
+import com.abyss.plugin.linux.runtime.api.NegotiationPolicy
 import com.abyss.plugin.linux.runtime.api.RuntimeInfo
 import com.abyss.plugin.linux.runtime.api.SessionSpec
 import com.abyss.plugin.linux.runtime.api.ShizukuAuthState
@@ -30,33 +36,96 @@ internal class RuntimeKernel private constructor(private val app: Application) {
 
     val paths = RuntimePaths(app.filesDir)
     private val installer = PayloadInstaller(app, paths)
+    private val prefs = RuntimePrefs(app)
     val identities = CallerIdentities(app)
     private val sessions = ConcurrentHashMap<String, LinuxSessionImpl>()
     private val probeLock = Any()
     private var probe: EngineProbe.Decision? = null
 
+    /** apk 镜像源（持久化）；变更即改写已安装根文件系统的 apk 源。 */
     @Volatile
-    var mirror: ApkMirror = ApkMirror.OFFICIAL
+    var mirror: ApkMirror = prefs.mirror
         // 镜像一旦变更就改写已安装根文件系统的 apk 源。原先的同名函数 setMirror 与属性 setter
         // 在 JVM 层签名相同（编译期冲突），因此把动作并入属性的 setter。
         set(value) {
             field = value
+            prefs.mirror = value
             installer.applyRepositories(ApkMirror.repositoriesFile(value))
         }
 
-    /** 自检时优先使用 Shizuku（默认先试应用沙箱）。 */
+    /** 自检时优先使用 Shizuku（默认先试应用沙箱；持久化）。 */
     @Volatile
-    var preferShell: Boolean = false
+    var preferShell: Boolean = prefs.preferShell
+        set(value) {
+            field = value
+            prefs.preferShell = value
+        }
 
-    /** 会话关闭后是否保留工作区文件。 */
+    /** 会话关闭后是否保留工作区文件（持久化）。 */
     @Volatile
-    var keepWorkspace: Boolean = false
+    var keepWorkspace: Boolean = prefs.keepWorkspace
+        set(value) {
+            field = value
+            prefs.keepWorkspace = value
+        }
 
     val pluginVersion: String by lazy {
         runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull() ?: "0.0.0"
     }
 
     class Failure(val code: String, val message: String)
+
+    /**
+     * 本运行时的 v3 能力描述符（`linux-runtime-v2`）：与 `plugin.json` 的
+     * `capabilities["linux-runtime-v2"]` 同源。PRoot 域已实现；QEMU / UML 为
+     * 「规格已声明、引擎尚未提供」的域（implemented=false），如实展示而非假装可用。
+     */
+    fun descriptor(): CapabilityDescriptor = CapabilityDescriptor(
+        id = CapabilityId.LINUX_RUNTIME_V2,
+        since = "0.5.0",
+        stable = false,
+        hostApi = HostContractActions.HOST_API_VERSION_V3,
+        domains = listOf(
+            DomainDescriptor(
+                id = RuntimeDomain.PROOT_USERLAND.id,
+                kernel = RuntimeDomain.PROOT_USERLAND.kernel,
+                coldStartMs = PROOT_COLD_START_MS,
+                features = SUPPORTED_FEATURES,
+                plannedFeatures = setOf(Feature.PORT_FORWARD, Feature.RESIDENT_SESSION, Feature.SERVICE_LIFECYCLE),
+                assets = setOf(BundledAssets.ENGINE_NAME, BundledAssets.ROOTFS_ID),
+                implemented = true,
+            ),
+            DomainDescriptor(
+                id = RuntimeDomain.QEMU_VM.id,
+                kernel = RuntimeDomain.QEMU_VM.kernel,
+                coldStartMs = QEMU_COLD_START_MS,
+                features = QEMU_DECLARED_FEATURES,
+                assets = setOf("image"),
+                residentCapable = true,
+                implemented = false,
+            ),
+            DomainDescriptor(
+                id = RuntimeDomain.UML_GUEST.id,
+                kernel = RuntimeDomain.UML_GUEST.kernel,
+                coldStartMs = UML_COLD_START_MS,
+                features = UML_DECLARED_FEATURES,
+                assets = setOf("image"),
+                residentCapable = true,
+                implemented = false,
+            ),
+        ),
+        negotiation = NegotiationPolicy.DEGRADE,
+    )
+
+    /** 重置运行环境：关闭全部会话并删除已解包的引擎与根文件系统（下次启动重新解包并校验）。 */
+    fun resetEnvironment() {
+        sessions.values.toList().forEach { it.shutdown("重置运行环境") }
+        paths.reset()
+        // ADB shell 宿主部署在 /data/local/tmp 的同一份载荷一并清理（不可用时静默跳过：
+        // 该目录只在本机沙箱不可用时才会被创建）。
+        runCatching { shellService()?.remove(ShellUserService.SHELL_BASE) }
+        synchronized(probeLock) { probe = null }
+    }
 
     fun shizukuState(): ShizukuAuthState = when {
         !ShizukuBridge.installed(app) -> ShizukuAuthState.NOT_INSTALLED
@@ -80,6 +149,11 @@ internal class RuntimeKernel private constructor(private val app: Application) {
                     assets = setOf(BundledAssets.ENGINE_NAME, BundledAssets.ROOTFS_ID),
                 ),
                 DomainInfo(id = qemu, kernel = qemu.kernel, coldStartMs = QEMU_COLD_START_MS),
+                DomainInfo(
+                    id = RuntimeDomain.UML_GUEST,
+                    kernel = RuntimeDomain.UML_GUEST.kernel,
+                    coldStartMs = UML_COLD_START_MS,
+                ),
             ),
             assetsReady = paths.engineInstalled && paths.rootfsInstalled,
             shizukuState = shizukuState(),
@@ -181,23 +255,19 @@ internal class RuntimeKernel private constructor(private val app: Application) {
         driverSigner: String,
         sessionId: String,
     ): LinuxSessionImpl {
-        if (spec.preferredDomain != RuntimeDomain.PROOT_USERLAND) {
+        // v3 契约族：经能力协商器裁决（域未实现 / 特性未提供 / 宿主 API 不足均给出带码人话），
+        // 取代原先散落的两段硬编码判断；QEMU 沿用 v1 时代的错误码，消费方按码路由不受影响。
+        val outcome = CapabilityNegotiator.negotiateForDomain(descriptor(), spec.preferredDomain, HOST_API, spec.requestedFeatures)
+        if (outcome !is CapabilityNegotiator.Outcome.Full) {
+            val rejected = outcome as? CapabilityNegotiator.Outcome.Rejected
+            val code = when {
+                rejected == null -> "E_FEATURE_UNSUPPORTED"
+                spec.preferredDomain == RuntimeDomain.QEMU_VM && rejected.code == "E_DOMAIN_UNAVAILABLE" -> "E_VM_TCG_UNAVAILABLE"
+                else -> rejected.code
+            }
+            val reason = rejected?.reason ?: "当前宿主 API 下无法为该执行域建立会话"
             throw IllegalStateException(
-                Diagnostic.of(
-                    code = "E_VM_TCG_UNAVAILABLE",
-                    domain = spec.preferredDomain,
-                    action = "QEMU 完整系统域尚未随本版本提供，请使用 PRoot 用户态域",
-                ).machineHint,
-            )
-        }
-        val unsupported = spec.requestedFeatures - SUPPORTED_FEATURES
-        if (unsupported.isNotEmpty()) {
-            throw IllegalStateException(
-                Diagnostic.of(
-                    code = "E_FEATURE_UNSUPPORTED",
-                    domain = RuntimeDomain.PROOT_USERLAND,
-                    action = "本版本不支持的特性：${unsupported.joinToString { it.id }}",
-                ).machineHint,
+                Diagnostic.of(code = code, domain = spec.preferredDomain, action = reason).machineHint,
             )
         }
         if (!SESSION_ID_PATTERN.matches(sessionId)) throw IllegalArgumentException("sessionId 形态非法 → $sessionId")
@@ -250,11 +320,27 @@ internal class RuntimeKernel private constructor(private val app: Application) {
     }
 
     companion object {
-        const val HOST_API = 2
+        const val HOST_API = HostContractActions.RUNTIME_HOST_API
         const val PROBE_TIMEOUT_SEC = 20
         const val PROOT_COLD_START_MS = 8000
-        const val QEMU_COLD_START_MS = 20_000
+
+        /** 冷启动预期的单一事实源（收口 v1 时代 `20000 vs 180000` 的口径矛盾，DS §2.3）。 */
+        const val QEMU_COLD_START_MS = 180_000
+        const val UML_COLD_START_MS = 20_000
         val SUPPORTED_FEATURES: Set<Feature> = setOf(Feature.EXEC, Feature.PTY, Feature.FILE_IO, Feature.PKG_INSTALL)
+
+        /** QEMU 域规格声明的特性（引擎尚未接入，仅用于描述与协商说明）。 */
+        val QEMU_DECLARED_FEATURES: Set<Feature> = setOf(
+            Feature.EXEC, Feature.PTY, Feature.FILE_IO, Feature.PKG_INSTALL, Feature.PORT_FORWARD,
+            Feature.VNC, Feature.SNAPSHOT, Feature.RESIDENT_SESSION, Feature.REAL_KERNEL,
+            Feature.PRIVATE_NETSTACK, Feature.SERVICE_LIFECYCLE,
+        )
+
+        /** UML 域规格声明的特性（LIN-006：真内核 + 独立网络栈，无快照）。 */
+        val UML_DECLARED_FEATURES: Set<Feature> = setOf(
+            Feature.EXEC, Feature.PTY, Feature.FILE_IO, Feature.PKG_INSTALL, Feature.PORT_FORWARD,
+            Feature.RESIDENT_SESSION, Feature.REAL_KERNEL, Feature.PRIVATE_NETSTACK, Feature.SERVICE_LIFECYCLE,
+        )
 
         private val GRANTED: ShizukuAuthState =
             ShizukuAuthState.entries.firstOrNull { it.id == "GRANTED" } ?: ShizukuAuthState.entries.last()

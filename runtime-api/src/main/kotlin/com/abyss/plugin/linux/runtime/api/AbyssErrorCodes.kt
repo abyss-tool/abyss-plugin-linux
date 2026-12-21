@@ -84,7 +84,30 @@ object AbyssErrorCodes {
         Entry("E_ARTIFACT_META", "产物元信息非法（包名/versionCode）", false),
         Entry("E_INSTALL_TIMEOUT", "安装超时，可重试", true),
         Entry("E_INSTALL_REJECTED", "安装被拒（签名冲突或系统拦截）", false),
+        Entry("E_DOMAIN_UNAVAILABLE", "该执行域尚未随本版本提供（规格已声明，引擎待接入）", false),
+
+        // ── X_EXT_*：L3 扩展点（v3 契约族，abyss-extension-v1）────────────
+        Entry("X_EXT_SLOT_DENIED", "扩展点的目标槽位不在白名单内（声明被拒）", false),
+        Entry("X_EXT_TYPE_UNKNOWN", "扩展点类型未登记（新增类型须走 ADR 评审）", false),
+        Entry("X_EXT_DUPLICATE_ID", "扩展点标识重复（已由宿主仲裁保留其一）", false),
+        Entry("X_EXT_UNAVAILABLE", "该入口当前不可用（所需能力或特性不满足）", false),
+        Entry("X_EXT_SLOT_FULL", "该槽位已满（按排序权重截断）", false),
+        Entry("X_EXT_HOST_API_TOO_LOW", "该入口需要更新的主壳（已忽略）", true),
+        Entry("X_EXT_SIGNATURE_UNVERIFIED", "扩展声明来源不可信（未注册）", false),
+        Entry("X_EXT_DISPLAY_BRIDGE_UNAVAILABLE", "图形桥接在当前执行域不可用", false),
+
+        // ── X_NEG_*：L2 协商（降级而非硬拒）───────────────────────────────
+        Entry("X_NEG_HOST_API_DEGRADED", "当前为兼容模式，可用能力已收紧", true),
+        Entry("X_NEG_PROVISIONAL", "该能力为预览档（入口可见，暂不可用）", false),
+
+        // ── X_RES_*：L1 常驻生命周期（LIN-007）────────────────────────────
+        Entry("X_RES_RESTART_EXHAUSTED", "常驻会话重启次数已用尽（已停止自动重启）", false),
+        Entry("X_RES_NOT_RESIDENT", "当前会话不处于常驻状态", false),
+        Entry("X_RES_RESTORE_FAILED", "常驻会话恢复失败（已回落降级档）", true),
     )
+
+    /** v1 稳定档错误码条数（DC-102 §4 全表 + ARC-101 §5 域级原语码 + 产物码）。 */
+    const val V1_COUNT: Int = 43
 
     private val byCode: Map<String, Entry> = ALL.associateBy { it.code }
 

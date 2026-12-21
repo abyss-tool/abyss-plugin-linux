@@ -118,8 +118,11 @@ object GrantVerifier {
 
     /** grant 基本可用性：能力 / 时效 / 时钟倒流。 */
     private fun grantNotUsable(grant: SessionGrant, nowEpochMs: Long): GrantCheck.Denied? = when {
-        grant.capability != CapabilityId.LINUX_RUNTIME_V1 ->
-            GrantCheck.Denied("E_CAPABILITY_MISMATCH", "grant 能力不是 linux-runtime-v1")
+        grant.capability !in CapabilityId.REGISTERED ->
+            GrantCheck.Denied(
+                "E_CAPABILITY_MISMATCH",
+                "grant 能力不是已注册的 Linux 运行时能力（${CapabilityId.REGISTERED.joinToString { it.value }}）",
+            )
         grant.isExpired(nowEpochMs) ->
             GrantCheck.Denied("E_GRANT_EXPIRED", "grant 已过期（TTL ≤ ${SessionGrant.TTL_MAX_SEC}s），请向宿主重新申领")
         grant.issuedAtEpochMs > nowEpochMs + CLOCK_SKEW_MS ->

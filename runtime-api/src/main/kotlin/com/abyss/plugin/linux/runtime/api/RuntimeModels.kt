@@ -135,6 +135,11 @@ data class RuntimeSession(
     val refCount: Int = 0,
     val grantedFeatures: Set<Feature> = emptySet(),
     val diagnostic: Diagnostic? = null,
+    /**
+     * 常驻子态（v3 契约族 · FR-004）：null = 临时会话；非 null = 常驻会话。
+     * 只允许出现在 READY / BUSY（BUSY 不消除常驻，I-1）；其余状态必须为 null。
+     */
+    val resident: ResidentMeta? = null,
 ) {
     init {
         require(id.isNotBlank()) { "sessionId 不得为空" }
@@ -142,6 +147,15 @@ data class RuntimeSession(
         // 不假装 READY（ARC-101 §2 纪律③：资产/探测/授权任一未绿，不得返回 READY）
         if (state == SessionState.READY) {
             require(grantedFeatures.isNotEmpty()) { "READY 会话必须携带 grantedFeatures" }
+        }
+        // 常驻是 READY 的可逆子态：未就绪 / 已关闭的会话不得携带常驻标记（不假装常驻）。
+        if (resident != null) {
+            require(state == SessionState.READY || state == SessionState.BUSY) {
+                "常驻标记只能附着于 READY / BUSY 会话（当前 ${state.id}，AC-005 I-1）"
+            }
+            require(Feature.RESIDENT_SESSION in grantedFeatures) {
+                "常驻会话必须授予 RESIDENT_SESSION 特性（禁止隐藏失败）"
+            }
         }
     }
 }

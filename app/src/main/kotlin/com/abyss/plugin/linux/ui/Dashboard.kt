@@ -1,5 +1,6 @@
 package com.abyss.plugin.linux.ui
 
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -24,6 +25,8 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -69,24 +72,39 @@ import com.abyss.plugin.linux.asset.ApkMirror
 import com.abyss.plugin.linux.asset.BundledAssets
 import com.abyss.plugin.linux.probe.EngineProbe
 import com.abyss.plugin.linux.runtime.RuntimeKernel
+import com.abyss.plugin.linux.runtime.api.RuntimeDomain
 import com.abyss.plugin.linux.runtime.api.RuntimeInfo
+import com.abyss.plugin.linux.runtime.api.HostContractActions
 import com.abyss.plugin.linux.runtime.api.ShizukuAuthState
 
-/** 面板入口：状态 / 终端 / 关于三个页签。 */
+/**
+ * 面板入口：状态 / 终端 / 软件包 / 文件 / 关于五个页签。
+ *
+ * 扩展点承载（abyss-extension-v1）：宿主经 `ACTION_EXTENSION_OPEN` + `extensionId` extra
+ * 直接打开某个面板（见 [DashTab.fromIntent]）；不带动作串时从「状态」页进入。
+ */
 class MainActivity : ComponentActivity() {
 
     private val frame = mutableIntStateOf(0)
+    private val initialTab = mutableIntStateOf(DashTab.STATUS.index)
     private lateinit var controller: DashboardController
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        controller = DashboardController(RuntimeKernel.get(this)) { frame.intValue++ }
+        controller = DashboardController(RuntimeKernel.get(this), this) { frame.intValue++ }
+        initialTab.intValue = DashTab.fromIntent(intent)
         setContent {
             AbyssTheme {
-                Dashboard(controller, frame.intValue)
+                Dashboard(controller, frame.intValue, initialTab.intValue)
             }
         }
         controller.prepare()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        initialTab.intValue = DashTab.fromIntent(intent)
     }
 
     override fun onDestroy() {
@@ -95,10 +113,22 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class DashTab(val index: Int, val label: String, val icon: ImageVector) {
-    STATUS(0, "状态", Icons.Filled.Home),
-    TERMINAL(1, "终端", Icons.Filled.Build),
-    ABOUT(2, "关于", Icons.Filled.Info),
+/** 面板页签；[extensionId] 是该面板对应的扩展声明 id（plugin.json.extensions[]）。 */
+internal enum class DashTab(val index: Int, val label: String, val icon: ImageVector, val extensionId: String) {
+    STATUS(0, "状态", Icons.Filled.Home, "abyss-plugin-linux.status"),
+    TERMINAL(1, "终端", Icons.Filled.Build, "abyss-plugin-linux.terminal"),
+    PACKAGES(2, "软件包", Icons.Filled.ShoppingCart, "abyss-plugin-linux.packages"),
+    FILES(3, "文件", Icons.Filled.List, "abyss-plugin-linux.files"),
+    ABOUT(4, "关于", Icons.Filled.Info, "abyss-plugin-linux.about");
+
+    companion object {
+        /** 由打开面板的 Intent 解析初始页签：扩展点动作串按 extensionId 路由，未知 id 回到「状态」。 */
+        fun fromIntent(intent: Intent?): Int {
+            if (intent?.action != HostContractActions.ACTION_EXTENSION_OPEN) return STATUS.index
+            val id = intent.getStringExtra(HostContractActions.EXTRA_EXTENSION_ID)
+            return entries.firstOrNull { it.extensionId == id }?.index ?: STATUS.index
+        }
+    }
 }
 
 @Composable
@@ -116,11 +146,15 @@ fun AbyssTheme(content: @Composable () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun Dashboard(controller: DashboardController, frame: Int) {
-    val tab = remember { mutableIntStateOf(0) }
+internal fun Dashboard(controller: DashboardController, frame: Int, initialTab: Int = DashTab.STATUS.index) {
+    val tab = remember { mutableIntStateOf(initialTab) }
     val snackbar = remember { SnackbarHostState() }
     var showMirrorDialog by remember { mutableStateOf(false) }
+    var showResetDialog by remember { mutableStateOf(false) }
     val shownMessage = remember { mutableStateOf("") }
+
+    // 宿主经扩展点动作串再次打开面板（onNewIntent）时切到对应页签。
+    LaunchedEffect(initialTab) { tab.intValue = initialTab }
 
     LaunchedEffect(frame) {
         val current = controller.message
@@ -165,10 +199,38 @@ internal fun Dashboard(controller: DashboardController, frame: Int) {
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
             when (tab.intValue) {
                 DashTab.TERMINAL.index -> TerminalTab(controller)
+                DashTab.PACKAGES.index -> PackagesTab(controller)
+                DashTab.FILES.index -> FilesTab(controller)
                 DashTab.ABOUT.index -> AboutTab(controller.info)
-                else -> StatusTab(controller, onMirrorClick = { showMirrorDialog = true })
+                else -> StatusTab(
+                    controller,
+                    onMirrorClick = { showMirrorDialog = true },
+                    onResetClick = { showResetDialog = true },
+                )
             }
         }
+    }
+
+    if (showResetDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetDialog = false },
+            title = { Text("重置运行环境？") },
+            text = {
+                Text(
+                    "将关闭全部会话并删除已解包的 PRoot 引擎与 Alpine 根文件系统（含已安装的软件包与工作区文件），" +
+                        "下次启动重新解包并校验。面板设置（镜像源等）会保留。",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetDialog = false
+                        controller.resetEnvironment()
+                    },
+                ) { Text("重置") }
+            },
+            dismissButton = { TextButton(onClick = { showResetDialog = false }) { Text("取消") } },
+        )
     }
 
     if (showMirrorDialog) {
@@ -204,7 +266,7 @@ internal fun Dashboard(controller: DashboardController, frame: Int) {
 }
 
 @Composable
-private fun StatusTab(controller: DashboardController, onMirrorClick: () -> Unit) {
+private fun StatusTab(controller: DashboardController, onMirrorClick: () -> Unit, onResetClick: () -> Unit) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -247,6 +309,7 @@ private fun PayloadCard(controller: DashboardController) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { controller.prepare() }, enabled = !controller.busy) { Text("安装 / 校验") }
                 OutlinedButton(onClick = { controller.refresh() }) { Text("刷新状态") }
+                OutlinedButton(onClick = onResetClick, enabled = !controller.busy) { Text("重置环境") }
             }
         }
     }
@@ -307,7 +370,11 @@ private fun DomainCard(info: RuntimeInfo) {
                     supportingContent = {
                         val features = domain.features.joinToString(" · ") { it.id }
                         Text(
-                            if (features.isEmpty()) "完整系统域 · 预留，当前版本不可用" else "用户态域 · $features",
+                            when {
+                                features.isNotEmpty() -> "用户态域 · $features"
+                                domain.id == RuntimeDomain.UML_GUEST -> "真内核域 · 规划中（LIN-006），当前版本尚未提供"
+                                else -> "完整系统域 · 规划中，当前版本尚未提供"
+                            },
                         )
                     },
                 )
