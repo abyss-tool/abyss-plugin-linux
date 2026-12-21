@@ -3,7 +3,6 @@ package com.abyss.plugin.linux.session
 import com.abyss.plugin.linux.runtime.api.BackoffPolicy
 import com.abyss.plugin.linux.runtime.api.PortRule
 import com.abyss.plugin.linux.runtime.api.ResidentMeta
-import com.abyss.plugin.linux.runtime.api.SessionGate
 import com.abyss.plugin.linux.runtime.api.SessionState
 
 /**

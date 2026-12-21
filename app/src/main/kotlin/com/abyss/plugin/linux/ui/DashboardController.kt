@@ -149,7 +149,12 @@ internal class DashboardController(
         kernel.resetEnvironment()
         decision = null
         message = "已清除运行环境，正在重新安装内置组件"
-        prepare()
+        // 与 prepare() 同一套收尾，但不能调用 prepare() —— 它经 launch 进入，而本次任务正占用着
+        // 唯一的后台线程（busy=true），再次 launch 会被直接忽略。
+        kernel.prepare()?.let { return@launch fail(it.message) }
+        decision = kernel.decideHost(force = true)
+        message = decision?.humanMessage.orEmpty()
+        info = kernel.snapshot()
     }
 
     /** 本地会话里一条 argv 命令的执行结果（软件包 / 文件面板用）。 */

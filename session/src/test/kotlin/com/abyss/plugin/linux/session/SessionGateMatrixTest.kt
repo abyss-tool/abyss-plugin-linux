@@ -1,8 +1,7 @@
 package com.abyss.plugin.linux.session
 
-import com.abyss.plugin.linux.runtime.api.SessionGate
-import com.abyss.plugin.linux.runtime.api.SessionGate.Op
 import com.abyss.plugin.linux.runtime.api.SessionState
+import com.abyss.plugin.linux.session.SessionGate.Op
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
