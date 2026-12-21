@@ -37,7 +37,7 @@ class ResidencyEngineTest {
 
     @Test
     fun `非 READY 态不得进入或退出常驻（经 SessionGate 门禁）`() {
-        listOf(SessionState.BUSY, SessionState.CLOSED, SessionState.DEGRADED).forEach { state ->
+        listOf(SessionState.BUSY, SessionState.DEGRADED, SessionState.PROBING).forEach { state ->
             try {
                 engine.enter("s1", state, 1_000)
                 fail("状态 ${state.id} 不得进入常驻")
@@ -45,6 +45,14 @@ class ResidencyEngineTest {
                 assertEquals("X_RES_NOT_RESIDENT", expected.code)
             }
         }
+        // 终态的拒绝码沿用会话语义（CLOSED 上任何操作都是 E_SESSION_CLOSED），不另起常驻码。
+        try {
+            engine.enter("s1", SessionState.CLOSED, 1_000)
+            fail("CLOSED 态不得进入常驻")
+        } catch (expected: IllegalSessionOperation) {
+            assertEquals("E_SESSION_CLOSED", expected.code)
+        }
+        assertFalse(engine.isResident("s1"))
     }
 
     @Test
