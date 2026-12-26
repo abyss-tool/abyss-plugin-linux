@@ -46,10 +46,10 @@ object TerminalInput {
     const val PAGE_DOWN: String = "$ESC[6~"
     const val INSERT: String = "$ESC[2~"
     const val DELETE: String = "$ESC[3~"
-    const val F1: String = "$ESCOP"
-    const val F2: String = "$ESCOQ"
-    const val F3: String = "$ESCOR"
-    const val F4: String = "$ESCOS"
+    const val F1: String = "${ESC}OP"
+    const val F2: String = "${ESC}OQ"
+    const val F3: String = "${ESC}OR"
+    const val F4: String = "${ESC}OS"
 
     /** 粘贴文本：换行统一成回车；括号粘贴模式下整段包裹。 */
     fun paste(emulator: TerminalEmulator, text: String): String {
