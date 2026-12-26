@@ -44,6 +44,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -165,10 +166,11 @@ internal fun Dashboard(controller: DashboardController, frame: Int, initialTab: 
         }
     }
 
+    val currentTab = DashTab.entries.firstOrNull { it.index == tab.intValue } ?: DashTab.STATUS
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Linux 运行环境") },
+                title = { Text(currentTab.label) },
                 actions = {
                     IconButton(onClick = { controller.reprobe() }, enabled = !controller.busy) {
                         Icon(Icons.Filled.Refresh, contentDescription = "重新自检")
@@ -196,7 +198,7 @@ internal fun Dashboard(controller: DashboardController, frame: Int, initialTab: 
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
-        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+        androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             when (tab.intValue) {
                 DashTab.TERMINAL.index -> TerminalTab(controller)
                 DashTab.PACKAGES.index -> PackagesTab(controller)
@@ -218,7 +220,7 @@ internal fun Dashboard(controller: DashboardController, frame: Int, initialTab: 
             text = {
                 Text(
                     "将关闭全部会话并删除已解包的 PRoot 引擎与 Alpine 根文件系统（含已安装的软件包与工作区文件），" +
-                        "下次启动重新解包并校验。面板设置（镜像源等）会保留。",
+                        "下次启动重新解包并校验。面板设置（镜像源、字号等）会保留。",
                 )
             },
             confirmButton = {
@@ -272,11 +274,35 @@ private fun StatusTab(controller: DashboardController, onMirrorClick: () -> Unit
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item { HeroCard(controller) }
         item { PayloadCard(controller, onResetClick) }
+        item { StorageCard(controller) }
         item { HostCard(controller) }
         item { DomainCard(controller.info) }
         item { ShizukuCard(controller) }
         item { SettingsCard(controller, onMirrorClick) }
+    }
+}
+
+/** 首屏总览：一句话说明运行环境现在能不能用，以及下一步该做什么。 */
+@Composable
+private fun HeroCard(controller: DashboardController) {
+    val info = controller.info
+    val decision = controller.decision
+    val ready = info.assetsReady && decision?.level == EngineProbe.Level.SANDBOX
+    val degraded = info.assetsReady && decision?.level == EngineProbe.Level.SHELL
+    val (title, subtitle) = when {
+        !info.assetsReady -> "正在安装内置组件" to "首次启动需要解包并校验 PRoot 引擎与 Alpine 根文件系统，请稍候。"
+        ready -> "Linux 运行环境已就绪" to "应用沙箱内可直接使用终端、软件包与文件面板。"
+        degraded -> "运行环境可用（降级模式）" to "当前由 Shizuku 的 ADB shell 身份运行，不支持交互终端，其余功能照常。"
+        decision != null -> "运行环境受阻" to decision.humanMessage
+        else -> "尚未自检" to "点击右上角刷新或「安装 / 校验」开始。"
+    }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, style = MaterialTheme.typography.headlineSmall)
+            Text(subtitle, style = MaterialTheme.typography.bodyMedium)
+        }
     }
 }
 
@@ -336,11 +362,25 @@ private fun StateBadge(ok: Boolean, okText: String, badText: String) {
 }
 
 @Composable
+private fun StorageCard(controller: DashboardController) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("存储占用（近似）", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                TextButton(onClick = { controller.prepare() }, enabled = !controller.busy) { Text("刷新") }
+            }
+            Text("根文件系统 ${formatBytes(controller.storage.rootfsBytes)}（含已安装软件包）", style = MaterialTheme.typography.bodySmall)
+            Text("会话工作区 ${formatBytes(controller.storage.workspaceBytes)}", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
 private fun HostCard(controller: DashboardController) {
     val decision = controller.decision
     val label = when (decision?.level) {
-        EngineProbe.Level.SANDBOX -> "应用沙箱"
-        EngineProbe.Level.SHELL -> "Shizuku"
+        EngineProbe.Level.SANDBOX -> "应用沙箱（支持交互终端）"
+        EngineProbe.Level.SHELL -> "Shizuku · ADB shell（不支持交互终端）"
         EngineProbe.Level.BLOCKED -> "受阻"
         null -> "未自检"
     }
@@ -428,12 +468,24 @@ private fun SettingsCard(controller: DashboardController, onMirrorClick: () -> U
                     Switch(checked = controller.preferShell, onCheckedChange = { controller.setPreferShell(it) })
                 },
             )
-            HorizontalDivider()
             ListItem(
                 headlineContent = { Text("保留会话工作区") },
                 supportingContent = { Text("会话关闭后不删除 /workspace 内的文件，便于多次构建复用") },
                 trailingContent = {
                     Switch(checked = controller.keepWorkspace, onCheckedChange = { controller.setKeepWorkspace(it) })
+                },
+            )
+            ListItem(
+                headlineContent = { Text("终端字号 ${controller.fontSizeSp.toInt()} sp") },
+                supportingContent = { Text("调整后终端行列数自动重算") },
+                trailingContent = {
+                    Slider(
+                        value = controller.fontSizeSp,
+                        onValueChange = { controller.setFontSize(it) },
+                        valueRange = DashboardController.MIN_FONT_SP..DashboardController.MAX_FONT_SP,
+                        steps = ((DashboardController.MAX_FONT_SP - DashboardController.MIN_FONT_SP).toInt() - 1),
+                        modifier = Modifier.width(160.dp),
+                    )
                 },
             )
         }
@@ -451,7 +503,7 @@ private fun AboutTab(info: RuntimeInfo) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Linux 运行环境", style = MaterialTheme.typography.headlineSmall)
-                    Text("为其他插件提供 PRoot 用户态 Linux 会话：命令执行、交互终端、文件读写与软件包安装。")
+                    Text("为其他插件提供 PRoot 用户态 Linux 会话：命令执行、交互终端、文件读写、软件包安装与常驻服务进程。")
                     Spacer(Modifier.height(4.dp))
                     Text("插件版本 ${info.pluginVersion} · HOST_API ${info.hostApi}")
                     Text("PRoot ${BundledAssets.ENGINE_VERSION}（GPL-2.0-or-later）")

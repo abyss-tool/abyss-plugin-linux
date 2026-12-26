@@ -144,6 +144,24 @@ data class PtyHandleData(
     val masterPfd: ParcelFileDescriptor? = null,
 ) : Parcelable
 
+/**
+ * v0.6 增补：常驻服务进程状态（startProcess / getProcess）。
+ * [logTail] 是进程标准输出 + 标准错误的末尾若干字符（按时间顺序交织），
+ * [truncated] 为真表示更早的输出已滚出缓冲。
+ */
+@Parcelize
+data class ProcessStatusData(
+    val handle: String,
+    val pid: Int,
+    val running: Boolean,
+    val exitCode: Int,
+    val signal: String?,
+    val startedAtEpochMs: Long,
+    val endedAtEpochMs: Long,
+    val logTail: String,
+    val truncated: Boolean,
+) : Parcelable
+
 // ── 模型 ↔ AIDL 数据类转换（唯一双向通道）──────────────────────────────
 
 fun MountSpec.toData() = MountSpecData(source.id, targetRelative, readOnly)

@@ -125,7 +125,9 @@ enum class Feature(val id: String) {
 }
 
 /** PRoot 域能力矩阵（ARC-101 §1：VNC/SNAPSHOT 不支持，返回 E_FEATURE_UNSUPPORTED）。 */
-val PROOT_SUPPORTED_FEATURES: Set<Feature> = setOf(Feature.EXEC, Feature.PTY, Feature.FILE_IO, Feature.PKG_INSTALL)
+val PROOT_SUPPORTED_FEATURES: Set<Feature> = setOf(
+    Feature.EXEC, Feature.PTY, Feature.FILE_IO, Feature.PKG_INSTALL, Feature.SERVICE_LIFECYCLE,
+)
 
 /**
  * QEMU 域能力矩阵（公共子集 + VNC / SNAPSHOT / PORT_FORWARD）。

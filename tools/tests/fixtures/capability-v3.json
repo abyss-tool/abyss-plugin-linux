@@ -13,12 +13,12 @@
         "EXEC",
         "PTY",
         "FILE_IO",
-        "PKG_INSTALL"
+        "PKG_INSTALL",
+        "SERVICE_LIFECYCLE"
       ],
       "plannedFeatures": [
         "PORT_FORWARD",
-        "RESIDENT_SESSION",
-        "SERVICE_LIFECYCLE"
+        "RESIDENT_SESSION"
       ],
       "assets": [
         "rootfs",

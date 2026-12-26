@@ -4,6 +4,7 @@ import android.os.ParcelFileDescriptor
 import android.os.RemoteCallbackList
 import com.abyss.plugin.linux.domain.proot.ExecRunner
 import com.abyss.plugin.linux.domain.proot.OutputSink
+import com.abyss.plugin.linux.domain.proot.PipesProcess
 import com.abyss.plugin.linux.domain.proot.ProotDomain
 import com.abyss.plugin.linux.domain.proot.PtyProcess
 import com.abyss.plugin.linux.runtime.api.Diagnostic
@@ -15,14 +16,18 @@ import com.abyss.plugin.linux.runtime.api.RuntimeSession
 import com.abyss.plugin.linux.runtime.api.SessionSpec
 import com.abyss.plugin.linux.runtime.api.SessionState
 import com.abyss.plugin.linux.session.CallerIdentity
+import com.abyss.plugin.linux.session.ExitStatus
 import com.abyss.plugin.linux.session.GrantCheck
 import com.abyss.plugin.linux.session.GrantVerifier
 import com.abyss.plugin.linux.session.SessionGate
 import com.abyss.plugin.linux.session.SessionPins
 import com.abyss.plugin.linux.session.WorkspaceGuard
 import java.io.File
+import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
@@ -47,6 +52,42 @@ internal class LinuxSessionImpl(
 
     private class PtyEntry(val process: PtyProcess, val master: ParcelFileDescriptor)
 
+    /** 常驻服务进程：进程组 + 退出状态 + 日志尾部（startProcess）。 */
+    private class ProcessEntry(
+        val handle: String,
+        val process: PipesProcess,
+        val startedAt: Long,
+        val log: ProcessLog,
+    ) {
+        /** waitpid 原始状态字；Int.MIN_VALUE 表示尚未退出。 */
+        val status = AtomicInteger(Int.MIN_VALUE)
+
+        @Volatile
+        var endedAt: Long = 0
+    }
+
+    /** 常驻进程日志尾部：有界环形缓冲（只保留最近 [maxChars] 个字符）。 */
+    private class ProcessLog(private val maxChars: Int) {
+        private val buffer = StringBuilder()
+
+        @Synchronized
+        fun append(text: String) {
+            buffer.append(text)
+            val overflow = buffer.length - maxChars
+            if (overflow > 0) {
+                buffer.delete(0, overflow)
+                truncated = true
+            }
+        }
+
+        @Synchronized
+        fun tail(): String = buffer.toString()
+
+        @Volatile
+        var truncated: Boolean = false
+            private set
+    }
+
     private val pins = SessionPins(sessionId = id, driverPackage = driverPackage, driverSignerSha256 = driverSigner)
     private val state = AtomicReference<SessionState>(SessionState.READY)
     private val busy = AtomicBoolean(false)
@@ -54,8 +95,109 @@ internal class LinuxSessionImpl(
     private val createdAt = System.currentTimeMillis()
     private val callbacks = RemoteCallbackList<ILinuxSessionCallback>()
     private val ptys = ConcurrentHashMap<String, PtyEntry>()
+    private val processes = ConcurrentHashMap<String, ProcessEntry>()
 
     val isClosed: Boolean get() = closed.get()
+
+    // ── 常驻服务进程（v0.6 · SERVICE_LIFECYCLE）──────────────────────────
+
+    override fun startProcess(cmd: ExecCommandData?, grant: SessionGrantData?): String {
+        val command = cmd?.toModel() ?: throw IllegalArgumentException("cmd 不得为空")
+        // 常驻进程是 EXEC 原语的延伸：持有 EXEC 即可启动，不要求调用方另行申请特性。
+        authorize(grant, Feature.EXEC)
+        requireState(SessionGate.Op.EXEC)
+        if (processes.size >= MAX_PROCESSES) {
+            throw IllegalStateException(
+                Diagnostic.of("E_CONCURRENT_LIMIT", RuntimeDomain.PROOT_USERLAND, "同一会话最多同时托管 $MAX_PROCESSES 个常驻进程").machineHint,
+            )
+        }
+        val relative = command.workdirRelative.ifBlank { command.cwd }
+        val argv = ProotDomain.launchArgv(
+            enginePath = host.enginePath,
+            rootfsPath = host.rootfsPath,
+            cwd = guestCwd(relative),
+            binds = listOf(ProotDomain.Bind(workspaceDir, WORKSPACE_GUEST, readOnly = false)),
+            command = command.argv,
+        )
+        val env = ProotDomain.toEnvList(
+            ProotDomain.sessionEnv(spec.env + command.env) + ProotDomain.engineEnv(host.prootTmpDir()),
+        )
+        val process = try {
+            host.spawner.spawnPipes(argv, env, workspaceDir)
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                Diagnostic.of("E_RUNTIME_UNAVAILABLE", RuntimeDomain.PROOT_USERLAND, "常驻进程派生失败：${e.message}").machineHint,
+            )
+        }
+        // 服务不读标准输入：立即关闭，避免等待输入的进程挂住。
+        runCatching { ParcelFileDescriptor.AutoCloseOutputStream(process.stdin).close() }
+        val handle = "proc-" + UUID.randomUUID().toString().substring(0, 8)
+        val entry = ProcessEntry(handle, process, System.currentTimeMillis(), ProcessLog(PROCESS_LOG_CHARS))
+        processes[handle] = entry
+        pumpProcess(process.stdout, entry, isError = false)
+        pumpProcess(process.stderr, entry, isError = true)
+        thread(name = "abyss-process-wait", isDaemon = true) {
+            val raw = runCatching { host.spawner.waitFor(process.pid) }.getOrDefault(-1)
+            entry.status.set(raw)
+            entry.endedAt = System.currentTimeMillis()
+        }
+        return handle
+    }
+
+    override fun getProcess(handle: String?, grant: SessionGrantData?): ProcessStatusData? {
+        authorizeGrant(grant)
+        val entry = handle?.let { processes[it] } ?: return null
+        val raw = entry.status.get()
+        val decoded = if (raw == Int.MIN_VALUE) null else ExitStatus.decode(raw)
+        return ProcessStatusData(
+            handle = entry.handle,
+            pid = entry.process.pid,
+            running = decoded == null,
+            exitCode = decoded?.exitCode ?: -1,
+            signal = decoded?.signal,
+            startedAtEpochMs = entry.startedAt,
+            endedAtEpochMs = entry.endedAt,
+            logTail = entry.log.tail(),
+            truncated = entry.log.truncated,
+        )
+    }
+
+    override fun stopProcess(handle: String?, grant: SessionGrantData?) {
+        authorizeGrant(grant)
+        val entry = handle?.let { processes.remove(it) } ?: return
+        runCatching { host.spawner.killGroup(entry.process.pgid) }
+        if (entry.endedAt == 0L) entry.endedAt = System.currentTimeMillis()
+    }
+
+    override fun listProcesses(grant: SessionGrantData?): List<String> {
+        authorizeGrant(grant)
+        return processes.keys.sorted()
+    }
+
+    private fun pumpProcess(source: ParcelFileDescriptor, entry: ProcessEntry, isError: Boolean) {
+        thread(name = if (isError) "abyss-process-err" else "abyss-process-out", isDaemon = true) {
+            ParcelFileDescriptor.AutoCloseInputStream(source).use { stream ->
+                val buffer = ByteArray(ExecRunner.CHUNK_BYTES)
+                while (true) {
+                    val count = try {
+                        stream.read(buffer)
+                    } catch (e: IOException) {
+                        break
+                    }
+                    if (count < 0) break
+                    entry.log.append(String(buffer, 0, count, Charsets.UTF_8))
+                }
+            }
+        }
+    }
+
+    /** 会话关闭：整组终止全部常驻进程（幂等）。 */
+    private fun stopAllProcesses() {
+        processes.values.toList().forEach { entry ->
+            runCatching { host.spawner.killGroup(entry.process.pgid) }
+        }
+        processes.clear()
+    }
 
     override fun getState(): RuntimeSessionData = snapshot().toData()
 
@@ -122,12 +264,15 @@ internal class LinuxSessionImpl(
             )
         }
         if (closed.get()) throw IllegalStateException("[E_SESSION_CLOSED] 会话已关闭")
+        // 交互式 shell：根文件系统里装了 bash 就用 bash，否则用 busybox ash；两者都以
+        // 登录方式启动（读取 /etc/profile 与 ~/.profile，提示符 / PATH 与终端习惯一致）。
+        val shell = INTERACTIVE_SHELLS.firstOrNull { File(host.rootfsPath, it.removePrefix("/")).isFile } ?: "/bin/sh"
         val argv = ProotDomain.launchArgv(
             enginePath = host.enginePath,
             rootfsPath = host.rootfsPath,
             cwd = WORKSPACE_GUEST,
             binds = listOf(ProotDomain.Bind(workspaceDir, WORKSPACE_GUEST, readOnly = false)),
-            command = listOf("/bin/sh"),
+            command = listOf(shell, "-l"),
         )
         val env = ProotDomain.toEnvList(
             ProotDomain.sessionEnv(
@@ -182,6 +327,7 @@ internal class LinuxSessionImpl(
         if (!closed.compareAndSet(false, true)) return
         setState(SessionState.CLOSING)
         ptys.keys.toList().forEach { closePtyEntry(it) }
+        stopAllProcesses()
         setState(SessionState.CLOSED)
         // beginBroadcast() 返回本次广播的回调个数；没有注册回调时不进入广播。
         if (callbacks.beginBroadcast() > 0) {
@@ -275,5 +421,14 @@ internal class LinuxSessionImpl(
     companion object {
         const val WORKSPACE_GUEST = "/workspace"
         const val PTY_REAP_DELAY_MS = 3_000L
+
+        /** 单会话常驻进程上限（手机变服务器等消费方通常只需个位数）。 */
+        const val MAX_PROCESSES = 16
+
+        /** 每个常驻进程保留的日志尾部字符数。 */
+        const val PROCESS_LOG_CHARS = 16_384
+
+        /** 交互式终端的候选 shell（按优先级；根文件系统里存在才用）。 */
+        val INTERACTIVE_SHELLS: List<String> = listOf("/bin/bash", "/bin/sh")
     }
 }

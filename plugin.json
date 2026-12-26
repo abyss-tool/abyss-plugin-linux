@@ -1,12 +1,12 @@
 {
   "id": "abyss-plugin-linux",
   "name": "Linux 运行环境",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "manifestVersion": 3,
   "minHost": 2,
   "minApp": "0.10.0",
   "category": "tools",
-  "summary": "自包含 Linux 运行环境：PRoot 用户态（已落地）+ QEMU 完整系统 / UML 真内核（规划中）执行域，统一 RuntimeSession 会话与 Shizuku 统一授权；提供 linux-runtime-v1（稳定）与 linux-runtime-v2（协商 + 扩展点）能力，并以扩展点形式向宿主贡献状态 / 终端 / 软件包 / 文件面板。",
+  "summary": "自包含 Linux 运行环境：PRoot 用户态（已落地）+ QEMU 完整系统 / UML 真内核（规划中）执行域，统一 RuntimeSession 会话与 Shizuku 统一授权；提供 linux-runtime-v1（稳定）与 linux-runtime-v2（协商 + 扩展点）能力，内置真·终端模拟器与软件包 / 文件管理，并以常驻服务进程原语（SERVICE_LIFECYCLE）支撑手机变服务器等消费方。",
   "icon": "🐧",
   "permissions": [
     "INTERNET",
@@ -97,12 +97,12 @@
             "EXEC",
             "PTY",
             "FILE_IO",
-            "PKG_INSTALL"
+            "PKG_INSTALL",
+            "SERVICE_LIFECYCLE"
           ],
           "plannedFeatures": [
             "PORT_FORWARD",
-            "RESIDENT_SESSION",
-            "SERVICE_LIFECYCLE"
+            "RESIDENT_SESSION"
           ],
           "assets": [
             "rootfs",
@@ -268,6 +268,7 @@
   "repo": "abyss-tool/abyss-plugin-linux",
   "patchChannel": "https://raw.githubusercontent.com/abyss-tool/abyss-plugin-linux/main/patches/index.json",
   "roadmap": [
+    "v0.6 面板完善：终端模拟器（VT/ANSI）、软件包与文件管理增强、常驻服务进程原语（startProcess / stopProcess，SERVICE_LIFECYCLE 落地）",
     "v0.5 Abyss Substratum M0：v3 契约族（linux-runtime-v2 能力描述符 / 协商 / 扩展声明）、常驻子态、错误码分级、软件包与文件面板扩展点",
     "v0.6 M1：QEMU 完整系统域引擎接入（TCG + 镜像 + VNC 回环）与 UML 真内核域",
     "v0.7 M2/M3：常驻会话与端口转发落地、宿主工作台槽位化、消费方改走扩展点",

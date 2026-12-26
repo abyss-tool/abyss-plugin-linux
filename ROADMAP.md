@@ -17,6 +17,14 @@
   - [x] 门禁：`extension_point_lint` / `capability_compat` / `migrate_v3` / `apk_size_gate`
   - [x] 安装 → 启动 → 运行走查修复：设置持久化、未登记错误码、终端重试与自动滚动、重置环境
   - [ ] 发布 v0.5.0 APK 并滚动插件中心索引（修复「索引 0.4.0 / 实际 Release 0.3.0」漂移）
+- [x] **v0.6 面板完善 + 常驻服务进程**（2026-12-26）：
+  - [x] 终端模拟器（`:session` 的 `TerminalEmulator` / `TerminalInput`：VT100 / xterm 子集、宽字符、
+    备用屏幕、SGR；面板按网格逐行绘制，行列数自动同步 PTY，附加按键栏与回滚历史）
+  - [x] 常驻服务进程原语：`startProcess / getProcess / stopProcess / listProcesses`，
+    `SERVICE_LIFECYCLE` 在 PRoot 域落地
+  - [x] 软件包面板结构化（更新索引 / 搜索 / 安装 / 卸载 / 全部升级）与文件面板增强
+    （多选导入 / 目录打包导出 / 重命名 / 删除 / 属性 / 预览）
+  - [x] 修复 `RuntimeKernel.descriptor()` 漏传特性全集导致所有会话打不开的缺陷
 - [ ] **v0.6 M1 · 内核下沉与执行域接入**
   - [ ] QEMU 完整系统域：TCG arm64 引擎、qcow2 镜像资产、9p / virtiofs 工作区挂载、
     VNC 回环 + 随机口令、快照与 `ResourceLimits` 打通
