@@ -209,7 +209,7 @@ class TerminalEmulatorTest {
     fun `退格与制表位`() {
         val term = emulator(cols = 20)
         term.feed("ab\tX")
-        assertEquals(8, term.cursorCol)
+        assertEquals(9, term.cursorCol)
         assertEquals('X'.code, term.screenLines()[0].codes[8])
         term.feed("\b")
         assertEquals(8, term.cursorCol)
