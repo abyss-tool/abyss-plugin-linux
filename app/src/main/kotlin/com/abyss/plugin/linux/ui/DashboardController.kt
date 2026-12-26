@@ -1,6 +1,7 @@
 package com.abyss.plugin.linux.ui
 
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
@@ -16,16 +17,22 @@ import com.abyss.plugin.linux.runtime.api.RuntimeDomain
 import com.abyss.plugin.linux.runtime.api.RuntimeInfo
 import com.abyss.plugin.linux.runtime.ExecCommandData
 import com.abyss.plugin.linux.runtime.IOutputSink
-import com.abyss.plugin.linux.session.AnsiTextBuffer
+import com.abyss.plugin.linux.session.TerminalEmulator
+import com.abyss.plugin.linux.session.TerminalInput
 import com.abyss.plugin.linux.shizuku.ShizukuBridge
 import java.io.IOException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /**
  * 面板控制器：把 [RuntimeKernel] 的同步调用挪到后台线程，结果写回字段后经主线程
- * 通知 Compose 重组。所有耗时操作串行，终端读线程单独一条。
+ * 通知 Compose 重组。耗时操作串行（单线程执行器），终端读线程单独一条。
+ *
+ * 终端数据流：读线程把 PTY 字节流按 UTF-8 解码后喂给 [terminal]（网格缓冲），
+ * 界面线程在同一把锁内取快照绘制；通知按帧合并（约 16ms 一次），避免输出洪峰
+ * 把界面线程刷爆。
  */
 internal class DashboardController(
     private val kernel: RuntimeKernel,
@@ -61,6 +68,31 @@ internal class DashboardController(
     var decision: EngineProbe.Decision? = null
         private set
 
+    /** 存储占用（近似值，字节）：根文件系统（不含工作区）/ 会话工作区。 */
+    class StorageUsage(val rootfsBytes: Long, val workspaceBytes: Long)
+
+    @Volatile
+    var storage: StorageUsage = StorageUsage(0, 0)
+        private set
+
+    private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private val utf8 = Utf8Chunker()
+    private var local: LinuxSessionImpl? = null
+    private var terminalPtyId: String? = null
+    private var terminalMaster: ParcelFileDescriptor? = null
+    private var terminalGeneration = 0
+    private val notifyScheduled = AtomicBoolean(false)
+    private val notifyRunnable = Runnable {
+        notifyScheduled.set(false)
+        onUpdate()
+    }
+
+    // ── 终端 ───────────────────────────────────────────────────────────
+
+    /** 终端网格（写入：读线程；读取：界面线程 —— 两边都以 [terminal] 为锁）。 */
+    val terminal = TerminalEmulator(TERMINAL_COLS, TERMINAL_ROWS)
+
     @Volatile
     var terminalReady: Boolean = false
         private set
@@ -71,15 +103,8 @@ internal class DashboardController(
         private set
 
     @Volatile
-    var terminalText: String = ""
+    var fontSizeSp: Float = kernel.fontSizeSp
         private set
-
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor()
-    private val main = Handler(Looper.getMainLooper())
-    private val buffer = AnsiTextBuffer()
-    private var local: LinuxSessionImpl? = null
-    @Volatile private var terminalPtyId: String? = null
-    private var terminalMaster: ParcelFileDescriptor? = null
 
     fun clearMessage() {
         message = ""
@@ -96,11 +121,13 @@ internal class DashboardController(
         decision = kernel.decideHost(force = true)
         message = decision?.humanMessage.orEmpty()
         info = kernel.snapshot()
+        refreshStorage()
     }
 
     fun reprobe() = launch {
         decision = kernel.decideHost(force = true)
         message = decision?.humanMessage.orEmpty()
+        info = kernel.snapshot()
     }
 
     fun setMirror(next: ApkMirror) {
@@ -122,12 +149,52 @@ internal class DashboardController(
         notifyChanged()
     }
 
+    fun setFontSize(value: Float) {
+        fontSizeSp = value.coerceIn(MIN_FONT_SP, MAX_FONT_SP)
+        kernel.fontSizeSp = fontSizeSp
+        notifyChanged()
+    }
+
     /** Shizuku 授权请求；回调回到主线程后重新自检。 */
     fun requestShizuku() {
         ShizukuBridge.requestPermission { granted ->
             message = if (granted) "已获得 Shizuku 授权，正在重新自检" else "未获得 Shizuku 授权"
             reprobe()
         }
+    }
+
+    /** 重置运行环境（关闭会话 + 删除已解包载荷），随后重新安装并自检。 */
+    fun resetEnvironment() = launch {
+        closeTerminal()
+        closeLocalSession()
+        kernel.resetEnvironment()
+        decision = null
+        message = "已清除运行环境，正在重新安装内置组件"
+        kernel.prepare()?.let { return@launch fail(it.message) }
+        decision = kernel.decideHost(force = true)
+        message = decision?.humanMessage.orEmpty()
+        info = kernel.snapshot()
+        refreshStorage()
+    }
+
+    /** 存储占用（在后台线程上直接调用）。 */
+    private fun refreshStorage() {
+        val result = execLocal(
+            listOf("du", "-sk", "/usr", "/etc", "/root", "/var", "/opt", "/home", WORKSPACE_GUEST),
+            timeoutSec = FILE_TIMEOUT_SEC,
+        )
+        if (result.exitCode != 0) return
+        var rootfs = 0L
+        var workspace = 0L
+        result.output.lineSequence().forEach { line ->
+            val columns = line.split(Regex("\\s+"), limit = 2)
+            if (columns.size == 2) {
+                val kib = columns[0].toLongOrNull() ?: return@forEach
+                if (columns[1] == WORKSPACE_GUEST) workspace += kib else rootfs += kib
+            }
+        }
+        storage = StorageUsage(rootfs * 1024, workspace * 1024)
+        notifyChanged()
     }
 
     /**
@@ -142,27 +209,25 @@ internal class DashboardController(
         return opened
     }
 
-    /** 重置运行环境（关闭会话 + 删除已解包载荷），随后重新安装并自检。 */
-    fun resetEnvironment() = launch {
-        closeTerminal()
-        closeLocalSession()
-        kernel.resetEnvironment()
-        decision = null
-        message = "已清除运行环境，正在重新安装内置组件"
-        // 与 prepare() 同一套收尾，但不能调用 prepare() —— 它经 launch 进入，而本次任务正占用着
-        // 唯一的后台线程（busy=true），再次 launch 会被直接忽略。
-        kernel.prepare()?.let { return@launch fail(it.message) }
-        decision = kernel.decideHost(force = true)
-        message = decision?.humanMessage.orEmpty()
-        info = kernel.snapshot()
+    /** 重置 / 退出面板时关闭共享的本地会话。 */
+    fun closeLocalSession() {
+        local?.shutdown("面板关闭")
+        local = null
     }
 
-    /** 本地会话里一条 argv 命令的执行结果（软件包 / 文件面板用）。 */
-    internal class LocalExec(val exitCode: Int, val output: String, val truncated: Boolean)
+    fun close() {
+        closeTerminal()
+        closeLocalSession()
+        executor.shutdownNow()
+    }
+
+    /** 本地会话里一条 argv 命令的执行结果（标准输出与标准错误分开收集）。 */
+    internal class LocalExec(val exitCode: Int, val output: String, val error: String, val truncated: Boolean)
 
     private fun execLocal(argv: List<String>, timeoutSec: Int, cwd: String = ""): LocalExec {
         val session = localSession()
-        val text = StringBuilder()
+        val stdout = StringBuilder()
+        val stderr = StringBuilder()
         val cmd = ExecCommandData(
             argv = argv,
             cwd = cwd,
@@ -173,7 +238,9 @@ internal class DashboardController(
         )
         val sink = object : IOutputSink.Stub() {
             override fun onChunk(chunk: ByteArray?, isError: Boolean) {
-                if (chunk != null && !isError) text.append(String(chunk, Charsets.UTF_8))
+                if (chunk == null) return
+                val text = String(chunk, Charsets.UTF_8)
+                if (isError) stderr.append(text) else stdout.append(text)
             }
 
             override fun onResult(result: com.abyss.plugin.linux.runtime.ExecResultData?) {
@@ -181,20 +248,21 @@ internal class DashboardController(
             }
         }
         val outcome = session.exec(cmd, null, sink)
-        return LocalExec(outcome.exitCode, text.toString(), outcome.truncated)
+        return LocalExec(outcome.exitCode, stdout.toString(), stderr.toString(), outcome.truncated)
     }
 
     /**
      * 打开本地终端：宿主支持 PTY 时走交互式主端；不支持（如 Shizuku 壳身份）时
-     * 降级为「一次性 exec」管道模式 —— 每条命令一次 exec、输出照常入缓冲，
-     * 而不是把终端整个关掉（降级前：面板终端在壳宿主下直接打不开）。
+     * 降级为「一次性 exec」管道模式 —— 每条命令一次 exec、输出照常进终端网格，
+     * 而不是把终端整个关掉。
      */
     fun startTerminal() = launch {
         closeTerminal()
-        buffer.clear()
+        synchronized(terminal) { terminal.reset() }
         val session = localSession()
+        val generation = ++terminalGeneration
         try {
-            val handle = session.openPtyFd(TERMINAL_COLS, TERMINAL_ROWS, null)
+            val handle = session.openPtyFd(terminal.cols, terminal.rows, null)
             val master = handle.masterPfd
                 ?: throw IllegalStateException(
                     Diagnostic.of("E_RUNTIME_UNAVAILABLE", RuntimeDomain.PROOT_USERLAND, "运行时未返回终端描述符").machineHint,
@@ -203,8 +271,6 @@ internal class DashboardController(
             terminalMaster = master
             terminalPiped = false
             terminalReady = true
-            terminalText = "正在连接 Alpine 容器……\n"
-            notifyChanged()
             thread(name = "abyss-terminal-reader", isDaemon = true) {
                 val input = ParcelFileDescriptor.AutoCloseInputStream(master)
                 val chunk = ByteArray(READ_CHUNK_BYTES)
@@ -212,36 +278,86 @@ internal class DashboardController(
                     while (true) {
                         val count = input.read(chunk)
                         if (count < 0) break
-                        pushText(String(chunk, 0, count, Charsets.UTF_8))
+                        val text = utf8.push(chunk, count)
+                        if (text.isNotEmpty()) appendTerminal(text, generation)
                     }
                 } catch (e: IOException) {
                     // 会话关闭后管道断开属于正常收尾。
                 }
+                if (generation == terminalGeneration) {
+                    appendTerminal("\r\n[终端已断开]\r\n", generation)
+                    terminalReady = false
+                    scheduleNotify()
+                }
             }
         } catch (e: RuntimeException) {
-            val piped = e.message?.contains("E_PTY_UNSUPPORTED") == true
-            if (!piped) throw e
+            if (e.message?.contains("E_PTY_UNSUPPORTED") != true) throw e
             terminalPiped = true
             terminalReady = true
-            terminalText =
-                "当前执行宿主不支持交互终端 —— 已降级为单命令模式（逐条执行，无逐键交互与 Ctrl-C）。\n"
-            notifyChanged()
+            synchronized(terminal) {
+                terminal.feed("当前执行宿主不支持交互终端 —— 已降级为单命令模式（逐条执行，无逐键交互与 Ctrl-C）。\r\n")
+            }
         }
+        notifyChanged()
     }
 
-    fun sendCommand(text: String) {
-        if (text.isBlank()) return
+    private fun appendTerminal(text: String, generation: Int) {
+        if (generation != terminalGeneration) return
+        synchronized(terminal) { terminal.feed(text) }
+        scheduleNotify()
+    }
+
+    private fun scheduleNotify() {
+        if (notifyScheduled.compareAndSet(false, true)) main.postDelayed(notifyRunnable, NOTIFY_INTERVAL_MS)
+    }
+
+    /** 界面算出实际行列数后同步 PTY 窗口尺寸。 */
+    fun resizeTerminal(cols: Int, rows: Int) {
+        if (cols < 2 || rows < 2) return
+        synchronized(terminal) {
+            if (terminal.cols == cols && terminal.rows == rows) return
+            terminal.resize(cols, rows)
+        }
+        val id = terminalPtyId ?: return
+        val session = local ?: return
+        runCatching { session.resizePty(id, cols, rows, null) }
+        scheduleNotify()
+    }
+
+    /** 软键盘 / 附加按键输入：直接写入 PTY（交互模式）或整行执行（降级模式）。 */
+    fun sendInput(text: String) {
+        if (text.isEmpty()) return
         if (terminalPiped) {
             execPiped(text)
             return
         }
-        write((text + "\n").toByteArray(Charsets.UTF_8))
+        write(TerminalInput.sanitized(text).toByteArray(Charsets.UTF_8))
     }
 
-    /** 降级模式：一条命令一次 exec，输出与退出码照常入缓冲（同进程 sink 直接回调）。 */
+    /** 附加按键：以转义序列形式发送（交互模式）；降级模式下只处理回车 / Ctrl-C。 */
+    fun sendKey(sequence: String) {
+        if (terminalPiped) {
+            if (sequence == TerminalInput.ENTER) execPiped("")
+            return
+        }
+        write(sequence.toByteArray(Charsets.UTF_8))
+    }
+
+    fun paste(text: String) {
+        val clean = text.trimEnd('\n')
+        if (clean.isEmpty()) return
+        if (terminalPiped) {
+            clean.lineSequence().filter { it.isNotBlank() }.forEach { execPiped(it) }
+            return
+        }
+        write(TerminalInput.paste(terminal, clean).toByteArray(Charsets.UTF_8))
+    }
+
+    /** 降级模式：一条命令一次 exec，输出与退出码照常进终端网格。 */
     private fun execPiped(command: String) {
         val session = local ?: return
-        pushText("\$ $command\n")
+        synchronized(terminal) { terminal.feed("\$ $command\r\n") }
+        scheduleNotify()
         executor.execute {
             try {
                 val cmd = ExecCommandData(
@@ -254,7 +370,7 @@ internal class DashboardController(
                 )
                 val sink = object : IOutputSink.Stub() {
                     override fun onChunk(chunk: ByteArray?, isError: Boolean) {
-                        if (chunk != null && !isError) pushText(String(chunk, Charsets.UTF_8))
+                        if (chunk != null) appendTerminal(String(chunk, Charsets.UTF_8), terminalGeneration)
                     }
 
                     override fun onResult(result: com.abyss.plugin.linux.runtime.ExecResultData?) {
@@ -262,53 +378,43 @@ internal class DashboardController(
                     }
                 }
                 val outcome = session.exec(cmd, null, sink)
-                pushText("[退出码 ${outcome.exitCode}]\n")
+                synchronized(terminal) { terminal.feed("[退出码 ${outcome.exitCode}]\r\n") }
+                scheduleNotify()
             } catch (e: RuntimeException) {
-                pushText("命令执行失败：${e.message}\n")
+                synchronized(terminal) { terminal.feed("命令执行失败：${humanize(e)}\r\n") }
+                scheduleNotify()
             }
         }
     }
 
-    fun sendInterrupt() {
-        if (terminalPiped) return
-        write(byteArrayOf(3))
-    }
-
     fun clearTerminal() {
-        buffer.clear()
-        terminalText = ""
+        synchronized(terminal) { terminal.clearAll() }
         notifyChanged()
     }
 
     fun closeTerminal() {
+        terminalGeneration++
         terminalReady = false
         terminalPiped = false
+        val id = terminalPtyId
+        val session = local
         terminalPtyId = null
         terminalMaster = null
         // 只断开终端，不关闭共享的本地会话（软件包 / 文件面板仍在使用同一工作区）。
-    }
-
-    /** 面板退出时关闭共享的本地会话（按「保留会话工作区」设置决定是否清理工作区）。 */
-    fun closeLocalSession() {
-        local?.shutdown("面板关闭")
-        local = null
-    }
-
-    fun close() {
-        closeTerminal()
-        closeLocalSession()
-        executor.shutdownNow()
+        if (id != null && session != null) runCatching { session.closePty(id, null) }
     }
 
     // ── 软件包面板（WORKSPACE_PANEL · apk 可视化包管理）────────────────────
-    /** apk search 的结果行（`包名-版本 描述`），由 [searchPackages] 写入。 */
+
+    /** 一条软件包记录：`name-version` 拆成名称 / 版本，描述取自 `apk search -v`。 */
+    class PackageRow(val name: String, val version: String, val description: String, val installed: Boolean)
+
     @Volatile
-    var packageResults: List<String> = emptyList()
+    var packageResults: List<PackageRow> = emptyList()
         private set
 
-    /** apk info 列出的已安装包名。 */
     @Volatile
-    var installedPackages: List<String> = emptyList()
+    var installedPackages: List<PackageRow> = emptyList()
         private set
 
     @Volatile
@@ -322,28 +428,63 @@ internal class DashboardController(
 
     fun searchPackages(term: String) = launchPackage {
         if (term.isBlank()) return@launchPackage
-        val result = execLocal(listOf("apk", "search", "--no-progress", term), timeoutSec = PKG_TIMEOUT_SEC)
-        packageResults = result.output.lineSequence().filter { it.isNotBlank() }.take(MAX_PACKAGE_ROWS).toList()
-        if (result.exitCode != 0) packageLog = "搜索失败（退出码 ${result.exitCode}）"
+        val result = execLocal(listOf("apk", "search", "-v", "--no-progress", term.trim()), timeoutSec = PKG_TIMEOUT_SEC)
+        val installed = installedNames()
+        packageResults = parseSearch(result.output, installed).take(MAX_PACKAGE_ROWS)
+        if (result.exitCode != 0) packageLog = "搜索失败（退出码 ${result.exitCode}）：${result.error.take(MAX_LOG_CHARS)}"
     }
 
     fun refreshInstalledPackages() = launchPackage {
-        val result = execLocal(listOf("apk", "info"), timeoutSec = PKG_TIMEOUT_SEC)
-        installedPackages = result.output.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.sorted().toList()
+        installedPackages = listInstalled()
+    }
+
+    /** 更新软件包索引（apk update）——搜索 / 安装前建议先做一次。 */
+    fun updateIndex() = launchPackage {
+        val result = execLocal(listOf("apk", "update", "--no-progress"), timeoutSec = PKG_INSTALL_TIMEOUT_SEC)
+        packageLog = (result.error + result.output).trim().takeLast(MAX_LOG_CHARS).ifBlank { "索引已是最新" }
+        installedPackages = listInstalled()
+    }
+
+    /** 升级全部已安装软件包（apk upgrade）。 */
+    fun upgradeAll() = launchPackage {
+        val result = execLocal(listOf("apk", "upgrade", "--no-progress"), timeoutSec = PKG_INSTALL_TIMEOUT_SEC)
+        packageLog = (result.error + result.output).trim().takeLast(MAX_LOG_CHARS).ifBlank { "没有可升级的软件包" }
+        installedPackages = listInstalled()
     }
 
     fun installPackage(name: String) = launchPackage {
         val result = execLocal(listOf("apk", "add", "--no-progress", name), timeoutSec = PKG_INSTALL_TIMEOUT_SEC)
-        packageLog = result.output.takeLast(MAX_LOG_CHARS).ifBlank { "apk add $name → 退出码 ${result.exitCode}" }
-        val installed = execLocal(listOf("apk", "info"), timeoutSec = PKG_TIMEOUT_SEC)
-        installedPackages = installed.output.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.sorted().toList()
+        packageLog = if (result.exitCode == 0) {
+            "已安装 $name"
+        } else {
+            "安装 $name 失败（退出码 ${result.exitCode}）：${result.error.takeLast(MAX_LOG_CHARS)}"
+        }
+        installedPackages = listInstalled()
+        refreshStorage()
     }
 
     fun uninstallPackage(name: String) = launchPackage {
         val result = execLocal(listOf("apk", "del", "--no-progress", name), timeoutSec = PKG_INSTALL_TIMEOUT_SEC)
-        packageLog = result.output.takeLast(MAX_LOG_CHARS).ifBlank { "apk del $name → 退出码 ${result.exitCode}" }
-        val installed = execLocal(listOf("apk", "info"), timeoutSec = PKG_TIMEOUT_SEC)
-        installedPackages = installed.output.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.sorted().toList()
+        packageLog = if (result.exitCode == 0) "已卸载 $name" else "卸载 $name 失败（退出码 ${result.exitCode}）：${result.error.takeLast(MAX_LOG_CHARS)}"
+        installedPackages = listInstalled()
+        refreshStorage()
+    }
+
+    private fun installedNames(): Set<String> = installedPackages.map { it.name }.toSet()
+
+    /** 在后台线程上直接调用（不可与 launchPackage 嵌套）。 */
+    private fun listInstalled(): List<PackageRow> {
+        val result = execLocal(listOf("apk", "info", "-v"), timeoutSec = PKG_TIMEOUT_SEC)
+        if (result.exitCode != 0) return emptyList()
+        return result.output.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { token ->
+                val split = splitNameVersion(token)
+                PackageRow(split.first, split.second, "", installed = true)
+            }
+            .sortedBy { it.name }
+            .toList()
     }
 
     private fun launchPackage(block: () -> Unit) {
@@ -363,14 +504,19 @@ internal class DashboardController(
     }
 
     // ── 文件面板（FILE_SYSTEM · 工作区文件浏览与导入导出）─────────────────
+
+    class FileEntry(val name: String, val isDirectory: Boolean, val sizeBytes: Long)
+
+    /** 条目属性（属性对话框用）。 */
+    class FileStat(val name: String, val isDirectory: Boolean, val sizeBytes: Long, val isLink: Boolean, val permission: String)
+
     /** 工作区内相对路径（空 = 工作区根）。 */
     @Volatile
     var fileCwd: String = ""
         private set
 
-    /** 当前目录条目：isDirectory → 条目名（相对 [fileCwd]）。 */
     @Volatile
-    var fileEntries: List<Pair<Boolean, String>> = emptyList()
+    var fileEntries: List<FileEntry> = emptyList()
         private set
 
     @Volatile
@@ -381,40 +527,46 @@ internal class DashboardController(
     var fileLog: String = ""
         private set
 
+    /** 最近一次预览的文本文件（空 = 无预览）。 */
+    @Volatile
+    var preview: Pair<String, String>? = null
+        private set
+
     fun openDirectory(relative: String) = launchFile { listDirectory(relative) }
 
-    /** 列举目录（在后台线程上直接调用；不可与 launchFile 嵌套 —— 忙碌标志会让嵌套调用被忽略）。 */
+    /** 列举目录（在后台线程上直接调用；不可与 launchFile 嵌套）。 */
     private fun listDirectory(relative: String) {
         val target = normalizeRelative(relative)
-        val result = execLocal(listOf("/bin/ls", "-1Ap", "--color=never", "."), timeoutSec = FILE_TIMEOUT_SEC, cwd = target)
+        val result = execLocal(listOf("/bin/ls", "-lAp", "--color=never", "."), timeoutSec = FILE_TIMEOUT_SEC, cwd = target)
         if (result.exitCode != 0) {
             fileLog = "无法读取目录 /${target}"
             return
         }
         fileCwd = target
-        fileEntries = result.output.lineSequence().filter { it.isNotBlank() }
-            .map { line -> Pair(line.endsWith("/"), line.removeSuffix("/")) }
-            .sortedWith(compareBy({ !it.first }, { it.second.lowercase() }))
-            .toList()
+        fileEntries = parseListing(result.output)
     }
 
-    /** 导入：把系统文档选择器选中的文件写入当前目录（经会话 writeFile + canonical 断言）。 */
-    fun importFile(uri: android.net.Uri, displayName: String) = launchFile {
+    fun importFiles(uris: List<Uri>, names: List<String>) = launchFile {
         val session = localSession()
         val resolver = context.contentResolver
-        val target = joinRelative(fileCwd, sanitizeSegment(displayName.ifBlank { "import-${System.currentTimeMillis()}" }))
-        val pfd = resolver.openFileDescriptor(uri, "r")
-        if (pfd == null) {
-            fileLog = "无法读取所选文件"
-            return@launchFile
+        var imported = 0
+        uris.forEachIndexed { index, uri ->
+            val displayName = names.getOrNull(index).orEmpty()
+            val target = joinRelative(fileCwd, sanitizeSegment(displayName.ifBlank { "import-${System.currentTimeMillis()}-$index" }))
+            val pfd = resolver.openFileDescriptor(uri, "r")
+            if (pfd == null) {
+                fileLog = "无法读取所选文件"
+                return@forEachIndexed
+            }
+            pfd.use { session.writeFile(target, it, null) }
+            imported++
         }
-        pfd.use { session.writeFile(target, it, null) }
-        fileLog = "已导入 /$target"
+        fileLog = "已导入 $imported 个文件到 /$fileCwd"
         listDirectory(fileCwd)
+        refreshStorage()
     }
 
-    /** 导出：把工作区内文件写到系统文档选择器选定的位置（经会话 readFile）。 */
-    fun exportFile(relative: String, uri: android.net.Uri) = launchFile {
+    fun exportFile(relative: String, uri: Uri) = launchFile {
         val session = localSession()
         val resolver = context.contentResolver
         val source = session.readFile(relative, null)
@@ -431,12 +583,99 @@ internal class DashboardController(
         fileLog = "已导出 /$relative"
     }
 
+    /** 目录打包导出：在工作区内生成 tar.gz 再经系统文档选择器写出。 */
+    fun exportDirectory(relative: String, uri: Uri) = launchFile {
+        val name = relative.substringAfterLast('/')
+        val parent = normalizeRelative(relative.substringBeforeLast('/', ""))
+        val archive = ".abyss-export-${System.currentTimeMillis()}.tar.gz"
+        val pack = execLocal(listOf("/bin/tar", "-czf", archive, name), timeoutSec = PKG_INSTALL_TIMEOUT_SEC, cwd = parent)
+        if (pack.exitCode != 0) {
+            fileLog = "打包失败：${pack.error.takeLast(MAX_LOG_CHARS)}"
+            return@launchFile
+        }
+        try {
+            val archiveRelative = joinRelative(parent, archive)
+            val source = localSession().readFile(archiveRelative, null)
+            val sink = context.contentResolver.openFileDescriptor(uri, "w")
+            if (sink == null) {
+                fileLog = "无法写入所选位置"
+                return@launchFile
+            }
+            sink.use { output ->
+                ParcelFileDescriptor.AutoCloseInputStream(source).use { input ->
+                    ParcelFileDescriptor.AutoCloseOutputStream(output).use { stream -> input.copyTo(stream, 64 * 1024) }
+                }
+            }
+            fileLog = "已导出 /$relative（$name.tar.gz）"
+        } finally {
+            execLocal(listOf("/bin/rm", "-f", archive), timeoutSec = FILE_TIMEOUT_SEC, cwd = parent)
+        }
+    }
+
     fun createDirectory(name: String) = launchFile {
         val segment = sanitizeSegment(name)
         val dir = joinRelative(fileCwd, segment)
         val result = execLocal(listOf("/bin/mkdir", "-p", segment), timeoutSec = FILE_TIMEOUT_SEC, cwd = fileCwd)
         fileLog = if (result.exitCode == 0) "已创建目录 /$dir" else "创建目录失败（退出码 ${result.exitCode}）"
         listDirectory(fileCwd)
+    }
+
+    fun deleteEntry(entry: FileEntry) = launchFile {
+        val result = execLocal(listOf("/bin/rm", "-rf", "--", entry.name), timeoutSec = FILE_TIMEOUT_SEC, cwd = fileCwd)
+        fileLog = if (result.exitCode == 0) "已删除 /${joinRelative(fileCwd, entry.name)}" else "删除失败（退出码 ${result.exitCode}）"
+        listDirectory(fileCwd)
+        refreshStorage()
+    }
+
+    fun renameEntry(entry: FileEntry, newName: String) = launchFile {
+        val target = sanitizeSegment(newName)
+        if (target == entry.name) return@launchFile
+        val result = execLocal(listOf("/bin/mv", "--", entry.name, target), timeoutSec = FILE_TIMEOUT_SEC, cwd = fileCwd)
+        fileLog = if (result.exitCode == 0) "已重命名为 $target" else "重命名失败（退出码 ${result.exitCode}）"
+        listDirectory(fileCwd)
+    }
+
+    /** 属性对话框的数据（空 = 不显示）。 */
+    @Volatile
+    var fileStat: FileStat? = null
+        private set
+
+    fun statEntry(entry: FileEntry) = launchFile {
+        val result = execLocal(listOf("/bin/ls", "-ldp", "--color=never", entry.name), timeoutSec = FILE_TIMEOUT_SEC, cwd = fileCwd)
+        val permission = result.output.lineSequence().firstOrNull { it.isNotBlank() }?.substringBefore(' ').orEmpty()
+        fileStat = if (result.exitCode == 0 && permission.isNotEmpty()) {
+            FileStat(entry.name, entry.isDirectory, entry.sizeBytes, permission.startsWith("l"), permission)
+        } else {
+            null
+        }
+    }
+
+    fun dismissStat() {
+        fileStat = null
+        notifyChanged()
+    }
+
+    /** 文本预览：最多读取 256KB，按 UTF-8 解码；二进制内容以替代字符呈现。 */
+    fun previewText(entry: FileEntry) = launchFile {
+        val relative = joinRelative(fileCwd, entry.name)
+        val source = localSession().readFile(relative, null)
+        val bytes = ParcelFileDescriptor.AutoCloseInputStream(source).use { input ->
+            val buffer = ByteArray(MAX_PREVIEW_BYTES)
+            var filled = 0
+            while (filled < buffer.size) {
+                val count = input.read(buffer, filled, buffer.size - filled)
+                if (count < 0) break
+                filled += count
+            }
+            buffer.copyOf(filled)
+        }
+        val text = String(bytes, Charsets.UTF_8).replace("\r\n", "\n")
+        preview = entry.name to text
+    }
+
+    fun dismissPreview() {
+        preview = null
+        notifyChanged()
     }
 
     private fun launchFile(block: () -> Unit) {
@@ -480,12 +719,6 @@ internal class DashboardController(
         }
     }
 
-    private fun pushText(text: String) {
-        buffer.append(text)
-        terminalText = buffer.text()
-        notifyChanged()
-    }
-
     private fun launch(block: () -> Unit) {
         if (busy) return
         busy = true
@@ -514,13 +747,110 @@ internal class DashboardController(
     companion object {
         const val TERMINAL_COLS = 96
         const val TERMINAL_ROWS = 32
+        const val NOTIFY_INTERVAL_MS = 16L
+        const val WORKSPACE_GUEST = "/workspace"
+
         /** 降级（exec 单命令）模式的单条命令超时。 */
         const val PIPED_TIMEOUT_SEC = 120
         const val READ_CHUNK_BYTES = 4096
         const val PKG_TIMEOUT_SEC = 60
         const val PKG_INSTALL_TIMEOUT_SEC = 600
         const val FILE_TIMEOUT_SEC = 60
-        const val MAX_PACKAGE_ROWS = 60
+        const val MAX_PACKAGE_ROWS = 80
         const val MAX_LOG_CHARS = 2000
+        const val MAX_PREVIEW_BYTES = 256 * 1024
+        const val MIN_FONT_SP = 8f
+        const val MAX_FONT_SP = 20f
+
+        /**
+         * `apk search -v` 的每一行：`名字-版本 描述…`（描述可能带括号或以「 - 」起头）。
+         * 首个空白分隔的词是 `名字-版本`，其余一律当描述。
+         */
+        fun parseSearch(output: String, installed: Set<String> = emptySet()): List<PackageRow> =
+            output.lineSequence().filter { it.isNotBlank() }.mapNotNull { line ->
+                val token = line.trim().substringBefore(' ')
+                if (token.isEmpty()) return@mapNotNull null
+                val (name, version) = splitNameVersion(token)
+                if (name.isEmpty() || version.isEmpty()) return@mapNotNull null
+                val description = line.trim().substringAfter(' ', "").trim()
+                    .removePrefix("-").trim()
+                    .removeSurrounding("(", ")")
+                    .trim()
+                PackageRow(name, version, description, installed.contains(name))
+            }.toList()
+
+        /** `名字-版本`：从右往左找到第一个「`-` 后紧跟数字」的位置作为分界（`-rN` 是版本的一部分）。 */
+        fun splitNameVersion(token: String): Pair<String, String> {
+            var index = token.length - 1
+            while (index > 0) {
+                if (token[index] == '-' && index + 1 < token.length && token[index + 1].isDigit()) {
+                    return token.substring(0, index) to token.substring(index + 1)
+                }
+                index--
+            }
+            return token to ""
+        }
+
+        /**
+         * `ls -lAp` 的每一行：权限 链接数 属主 属组 大小 日期 [时间] 名称[ -> 目标][/]。
+         * busybox 与 coreutils 的日期列数不同，按「含冒号的那一列是时间、其后是名称」定位。
+         */
+        fun parseListing(output: String): List<FileEntry> =
+            output.lineSequence().filter { it.isNotBlank() }.mapNotNull { line ->
+                val parts = line.trim().split(Regex("\\s+"), limit = 10)
+                if (parts.size < 8 || !parts[0].startsWithAny("d", "-", "l")) return@mapNotNull null
+                val size = parts[4].toLongOrNull() ?: 0L
+                val nameWithTime = parts.drop(5)
+                val nameIndex = nameWithTime.indexOfFirst { it.contains(':') }
+                val name = when {
+                    nameIndex >= 0 && nameIndex + 1 < nameWithTime.size -> nameWithTime.subList(nameIndex + 1, nameWithTime.size).joinToString(" ")
+                    nameWithTime.size >= 3 -> nameWithTime.subList(2, nameWithTime.size).joinToString(" ")
+                    else -> nameWithTime.lastOrNull() ?: return@mapNotNull null
+                }
+                val clean = name.substringBefore(" -> ").removeSuffix("/")
+                if (clean.isEmpty() || clean == "." || clean == "..") return@mapNotNull null
+                FileEntry(clean, name.endsWith("/"), size)
+            }.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+                .toList()
+    }
+
+    private fun String.startsWithAny(vararg prefixes: String): Boolean = prefixes.any { startsWith(it) }
+
+    /**
+     * UTF-8 分块解码：PTY 读线程按 4KB 切片读取，多字节字符可能被切断；
+     * 末尾不完整的字节序列留到下一次拼接后再解码。
+     */
+    private class Utf8Chunker {
+        private var pending = ByteArray(0)
+
+        fun push(chunk: ByteArray, count: Int): String {
+            val buffer = ByteArray(pending.size + count)
+            pending.copyInto(buffer)
+            chunk.copyInto(buffer, pending.size, 0, count)
+            val hold = incompleteTail(buffer)
+            val text = String(buffer, 0, buffer.size - hold, Charsets.UTF_8)
+            pending = if (hold > 0) buffer.copyOfRange(buffer.size - hold, buffer.size) else ByteArray(0)
+            return text
+        }
+
+        /** 返回末尾不完整 UTF-8 序列的字节数（0 = 完整）。 */
+        private fun incompleteTail(buffer: ByteArray): Int {
+            var index = buffer.size - 1
+            var continuations = 0
+            while (index >= 0 && buffer[index].toInt() and 0xC0 == 0x80) {
+                continuations++
+                index--
+                if (continuations >= 3) return 0
+            }
+            if (index < 0) return if (continuations == 0) 0 else continuations
+            val lead = buffer[index].toInt() and 0xFF
+            val expected = when {
+                lead and 0xE0 == 0xC0 -> 1
+                lead and 0xF0 == 0xE0 -> 2
+                lead and 0xF8 == 0xF0 -> 3
+                else -> 0
+            }
+            return if (expected > continuations) continuations + 1 else 0
+        }
     }
 }

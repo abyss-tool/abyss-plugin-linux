@@ -69,6 +69,14 @@ internal class RuntimeKernel private constructor(private val app: Application) {
             prefs.keepWorkspace = value
         }
 
+    /** 终端字号（sp；持久化）。 */
+    @Volatile
+    var fontSizeSp: Float = prefs.fontSizeSp
+        set(value) {
+            field = value
+            prefs.fontSizeSp = value
+        }
+
     val pluginVersion: String by lazy {
         runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull() ?: "0.0.0"
     }
@@ -80,18 +88,14 @@ internal class RuntimeKernel private constructor(private val app: Application) {
      * `capabilities["linux-runtime-v2"]` 同源。PRoot 域已实现；QEMU / UML 为
      * 「规格已声明、引擎尚未提供」的域（implemented=false），如实展示而非假装可用。
      */
-    fun descriptor(): CapabilityDescriptor = CapabilityDescriptor(
-        id = CapabilityId.LINUX_RUNTIME_V2,
-        since = "0.5.0",
-        stable = false,
-        hostApi = HostContractActions.HOST_API_VERSION_V3,
-        domains = listOf(
+    fun descriptor(): CapabilityDescriptor {
+        val domains = listOf(
             DomainDescriptor(
                 id = RuntimeDomain.PROOT_USERLAND.id,
                 kernel = RuntimeDomain.PROOT_USERLAND.kernel,
                 coldStartMs = PROOT_COLD_START_MS,
                 features = SUPPORTED_FEATURES,
-                plannedFeatures = setOf(Feature.PORT_FORWARD, Feature.RESIDENT_SESSION, Feature.SERVICE_LIFECYCLE),
+                plannedFeatures = setOf(Feature.PORT_FORWARD, Feature.RESIDENT_SESSION),
                 assets = setOf(BundledAssets.ENGINE_NAME, BundledAssets.ROOTFS_ID),
                 implemented = true,
             ),
@@ -113,9 +117,22 @@ internal class RuntimeKernel private constructor(private val app: Application) {
                 residentCapable = true,
                 implemented = false,
             ),
-        ),
-        negotiation = NegotiationPolicy.DEGRADE,
-    )
+        )
+        // 能力特性全集 = 各域声明特性（已实现 + 规划中）的并集，必含 EXEC：
+        // 描述符构造器以此自检「域没有声明全集之外的特性」—— 此前这里漏传
+        // features（缺省空集），每次 openSession 都在构造期抛
+        // 「features 必须包含 EXEC」，面板终端 / 软件包 / 文件因此全部打不开。
+        val featureUnion: Set<Feature> = domains.flatMap { it.declaredFeatures }.toSet() + setOf(Feature.EXEC)
+        return CapabilityDescriptor(
+            id = CapabilityId.LINUX_RUNTIME_V2,
+            since = "0.5.0",
+            stable = false,
+            hostApi = HostContractActions.HOST_API_VERSION_V3,
+            domains = domains,
+            features = featureUnion,
+            negotiation = NegotiationPolicy.DEGRADE,
+        )
+    }
 
     /** 重置运行环境：关闭全部会话并删除已解包的引擎与根文件系统（下次启动重新解包并校验）。 */
     fun resetEnvironment() {
@@ -327,7 +344,9 @@ internal class RuntimeKernel private constructor(private val app: Application) {
         /** 冷启动预期的单一事实源（收口 v1 时代 `20000 vs 180000` 的口径矛盾，DS §2.3）。 */
         const val QEMU_COLD_START_MS = 180_000
         const val UML_COLD_START_MS = 20_000
-        val SUPPORTED_FEATURES: Set<Feature> = setOf(Feature.EXEC, Feature.PTY, Feature.FILE_IO, Feature.PKG_INSTALL)
+        val SUPPORTED_FEATURES: Set<Feature> = setOf(
+            Feature.EXEC, Feature.PTY, Feature.FILE_IO, Feature.PKG_INSTALL, Feature.SERVICE_LIFECYCLE,
+        )
 
         /** QEMU 域规格声明的特性（引擎尚未接入，仅用于描述与协商说明）。 */
         val QEMU_DECLARED_FEATURES: Set<Feature> = setOf(

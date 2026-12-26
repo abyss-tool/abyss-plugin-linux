@@ -17,6 +17,7 @@ import com.abyss.plugin.linux.runtime.SessionGrantData;
 import com.abyss.plugin.linux.runtime.PtyHandleData;
 import com.abyss.plugin.linux.runtime.ILinuxSessionCallback;
 import com.abyss.plugin.linux.runtime.IOutputSink;
+import com.abyss.plugin.linux.runtime.ProcessStatusData;
 
 interface ILinuxSession {
     RuntimeSessionData getState();
@@ -53,4 +54,23 @@ interface ILinuxSession {
 
     /** CLOSING → CLOSED：终止进程树、回收 PTY/VNC、清理工作区、撤销 grant。 */
     void close(String reason, in SessionGrantData grant);
+
+    /**
+     * v0.6 增补（向后兼容：追加在末尾，既有事务号不变）：常驻服务进程
+     * （SERVICE_LIFECYCLE 在 PRoot 域的落地）。与 exec 的区别 —— 不占用会话的
+     * 串行 exec 槽位、不设超时、不随单次调用返回；进程自成进程组，直到
+     * stopProcess / 会话关闭才终止。stdin 立即关闭（服务不读标准输入）。
+     * 持有 EXEC 特性即可调用（常驻进程是 EXEC 原语的延伸）。
+     * 返回进程句柄（仅在本会话内有效）。
+     */
+    String startProcess(in ExecCommandData cmd, in SessionGrantData grant);
+
+    /** v0.6 增补：常驻进程状态（运行中 / 退出码 / 日志尾部）；未知句柄返回 null。 */
+    @nullable ProcessStatusData getProcess(String handle, in SessionGrantData grant);
+
+    /** v0.6 增补：终止常驻进程（整组 SIGKILL），幂等；未知句柄静默忽略。 */
+    void stopProcess(String handle, in SessionGrantData grant);
+
+    /** v0.6 增补：本会话全部常驻进程的句柄（含已退出但尚未清理的）。 */
+    List<String> listProcesses(in SessionGrantData grant);
 }

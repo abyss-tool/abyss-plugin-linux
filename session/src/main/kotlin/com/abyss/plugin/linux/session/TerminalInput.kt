@@ -27,6 +27,15 @@ object TerminalInput {
         return "$prefix$direction"
     }
 
+    /** 普通模式方向键 / Home / End（附加按键栏用；全屏程序若开启应用方向键模式仍可识别）。 */
+    fun arrowKey(direction: Char): String {
+        require(direction in 'A'..'D') { "方向键取值非法 → $direction" }
+        return "$ESC[$direction"
+    }
+
+    const val HOME_KEY: String = "$ESC[H"
+    const val END_KEY: String = "$ESC[F"
+
     fun home(emulator: TerminalEmulator): String =
         if (emulator.applicationCursorKeys) "${ESC}OH" else "$ESC[H"
 

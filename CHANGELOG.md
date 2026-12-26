@@ -2,6 +2,20 @@
 
 > 遵循「一版一条」纪律：每个发布版本一个 `## v*` 条目。
 
+## v0.6.0（2026-12-26）
+
+**面板全面完善 + 常驻服务进程原语（SERVICE_LIFECYCLE 在 PRoot 域落地）+ 修复「会话打不开」缺陷**（HOST_API v3；`minHost` 保持 2，v1 能力描述逐字节不变）。
+
+- **修复（安装 → 打开会话即失败）**：`RuntimeKernel.descriptor()` 构造 v3 能力描述符时漏传 `features` 全集（缺省空集），而描述符构造器要求全集必含 `EXEC` —— 此前**每次 `openSession` 都在构造期抛 `IllegalArgumentException`**，面板终端 / 软件包 / 文件与消费方（应用构建器）的会话全部打不开。现按「各域声明特性的并集」填充全集，与 `plugin.json` / 夹具口径一致。
+- **真·终端模拟器**：`:session` 新增 `TerminalEmulator`（VT100 / xterm 常用子集：光标移动、擦除、行 / 列增删、滚动区域、备用屏幕、SGR 加粗 / 下划线 / 反色 / 256 色 / 真彩色、宽字符、OSC 标题）与 `TerminalInput`（方向键 / Home / End / 翻页 / Ctrl 组合键 / 括号粘贴）。面板终端改为按网格逐行绘制的终端视图：字号随设置、行列数按实际宽度自动计算并同步 PTY 尺寸（`resizePty`）、附加按键栏（ESC / Tab / Ctrl / 方向键 / 翻页等）、软键盘直接输入、Ctrl 锁存组合、粘贴。此前只是「剥掉转义序列的纯文本」。
+- **常驻服务进程**：`ILinuxSession` 追加 `startProcess / getProcess / stopProcess / listProcesses`（追加在 `close` 之后，既有事务号不变）与 `ProcessStatusData`。常驻进程不占用会话的串行 exec 槽位、不设超时、自成进程组，关闭会话时整组回收；每个进程保留有界日志尾部。`linux-runtime-v2` 描述符中 PRoot 域的 `SERVICE_LIFECYCLE` 由「规划中」转为「已实现」。持有 `EXEC` 特性即可调用。
+- **软件包面板**：结构化的搜索结果与已安装列表（名称 / 版本 / 描述分离），新增「更新索引」（`apk update`）与「全部升级」（`apk upgrade`），安装 / 卸载有进度与结论。
+- **文件面板**：新增重命名、删除、属性查看、文本预览、多文件导入、目录打包导出（tar.gz），面包屑路径与排序。
+- **状态面板**：存储占用（根文件系统 / 工作区）、终端字号设置、M3 大标题栏与更清晰的状态卡片。
+- **单测**：`TerminalEmulatorTest` 覆盖换行滚动、擦除、颜色、光标、备用屏幕、宽字符与缩放等 30 项。
+
+> 说明：QEMU / UML 域仍是声明能力；设备上的实际运行表现（ptrace 策略、Shizuku 授权、PTY 交互、`apk` 网络、常驻进程）需真机验证，CI 只覆盖编译与 JVM 单元测试。
+
 ## v0.5.0（2026-12-21）
 
 **Abyss Substratum（深渊基岩）M0：v3 契约族落地 —— 能力描述符 / 协商 / 扩展点 / 常驻子态 / 错误码分级，并修复「安装 → 启动 → 运行」走查缺陷**（HOST_API v3；`minHost` 保持 2，v1 能力描述逐字节不变）。

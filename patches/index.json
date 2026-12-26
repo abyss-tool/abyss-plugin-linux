@@ -1,6 +1,6 @@
 {
   "schema": "abyss-plugin-patches-v1",
   "plugin": "abyss-plugin-linux",
-  "latest": "0.5.0",
+  "latest": "0.6.0",
   "patches": []
 }

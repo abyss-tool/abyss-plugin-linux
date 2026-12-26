@@ -25,8 +25,8 @@ class CapabilityDescriptorTest {
           "domains": [
             {
               "id": "PROOT_USERLAND", "kernel": "shared-android", "coldStartMs": 8000,
-              "features": ["EXEC", "PTY", "FILE_IO", "PKG_INSTALL"],
-              "plannedFeatures": ["PORT_FORWARD", "RESIDENT_SESSION", "SERVICE_LIFECYCLE"],
+              "features": ["EXEC", "PTY", "FILE_IO", "PKG_INSTALL", "SERVICE_LIFECYCLE"],
+              "plannedFeatures": ["PORT_FORWARD", "RESIDENT_SESSION"],
               "assets": ["rootfs", "toolchain"], "residentCapable": false, "implemented": true
             },
             {
