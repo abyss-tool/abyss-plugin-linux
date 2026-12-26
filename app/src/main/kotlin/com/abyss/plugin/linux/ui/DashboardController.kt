@@ -798,7 +798,7 @@ internal class DashboardController(
         fun parseListing(output: String): List<FileEntry> =
             output.lineSequence().filter { it.isNotBlank() }.mapNotNull { line ->
                 val parts = line.trim().split(Regex("\\s+"), limit = 10)
-                if (parts.size < 8 || !parts[0].startsWithAny("d", "-", "l")) return@mapNotNull null
+                if (parts.size < 8 || parts[0].first() !in "d-l") return@mapNotNull null
                 val size = parts[4].toLongOrNull() ?: 0L
                 val nameWithTime = parts.drop(5)
                 val nameIndex = nameWithTime.indexOfFirst { it.contains(':') }
@@ -813,8 +813,6 @@ internal class DashboardController(
             }.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
                 .toList()
     }
-
-    private fun String.startsWithAny(vararg prefixes: String): Boolean = prefixes.any { startsWith(it) }
 
     /**
      * UTF-8 分块解码：PTY 读线程按 4KB 切片读取，多字节字符可能被切断；

@@ -249,11 +249,10 @@ private fun DrawScope.drawTerminalLine(
         val builder = AnnotatedString.Builder()
         builder.pushStyle(
             SpanStyle(
-                color = foreground,
+                color = if (runAttrs and TerminalEmulator.ATTR_DIM != 0) foreground.copy(alpha = 0.6f) else foreground,
                 fontWeight = if (runAttrs and TerminalEmulator.ATTR_BOLD != 0) FontWeight.Bold else null,
                 fontStyle = if (runAttrs and TerminalEmulator.ATTR_ITALIC != 0) FontStyle.Italic else null,
                 textDecoration = if (runAttrs and TerminalEmulator.ATTR_UNDERLINE != 0) TextDecoration.Underline else null,
-                alpha = if (runAttrs and TerminalEmulator.ATTR_DIM != 0) 0.6f else 1f,
             ),
         )
         for (index in col until end) {

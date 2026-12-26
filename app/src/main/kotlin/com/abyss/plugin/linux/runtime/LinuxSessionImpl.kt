@@ -16,6 +16,7 @@ import com.abyss.plugin.linux.runtime.api.RuntimeSession
 import com.abyss.plugin.linux.runtime.api.SessionSpec
 import com.abyss.plugin.linux.runtime.api.SessionState
 import com.abyss.plugin.linux.session.CallerIdentity
+import com.abyss.plugin.linux.session.ExitStatus
 import com.abyss.plugin.linux.session.GrantCheck
 import com.abyss.plugin.linux.session.GrantVerifier
 import com.abyss.plugin.linux.session.SessionGate
