@@ -31,6 +31,7 @@ plugins {
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.parcelize)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 android {
@@ -143,6 +144,8 @@ dependencies {
     implementation(project(":shizuku"))
     // Material 3 面板（Compose BOM 与主仓同线）。
     implementation(platform(libs.compose.bom))
+    // N-APR-001：外观契约镜像（abyss-appearance-v1）序列化。
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation(libs.compose.material3)
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)

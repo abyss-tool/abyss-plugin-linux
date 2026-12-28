@@ -5,7 +5,6 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -52,10 +51,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,7 +60,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -90,12 +84,22 @@ class MainActivity : ComponentActivity() {
     private val initialTab = mutableIntStateOf(DashTab.STATUS.index)
     private lateinit var controller: DashboardController
 
+    override fun onStart() {
+        super.onStart()
+        // N-APR-001：每次回前台重查（ContentObserver 负责停驻实时刷新）。
+        com.abyss.plugin.linux.appearance.AppearanceClientHub.shared.refresh(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         controller = DashboardController(RuntimeKernel.get(this), this) { frame.intValue++ }
         initialTab.intValue = DashTab.fromIntent(intent)
+        // N-APR-001：外观快照刷新（冷启动吃缓存首帧，Provider 结果随后覆盖）。
+        com.abyss.plugin.linux.appearance.AppearanceClientHub.shared.refresh(this)
         setContent {
-            AbyssTheme {
+            com.abyss.plugin.linux.appearance.AbyssAppearanceTheme(
+                client = com.abyss.plugin.linux.appearance.AppearanceClientHub.shared,
+            ) {
                 Dashboard(controller, frame.intValue, initialTab.intValue)
             }
         }
@@ -132,18 +136,9 @@ internal enum class DashTab(val index: Int, val label: String, val icon: ImageVe
     }
 }
 
-@Composable
-fun AbyssTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
-    val context = LocalContext.current
-    val scheme = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
-            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        dark -> darkColorScheme(primary = Color(0xFFB9C7FF), secondary = Color(0xFF545F70))
-        else -> lightColorScheme(primary = Color(0xFF3450B4), secondary = Color(0xFF575E71))
-    }
-    MaterialTheme(colorScheme = scheme, content = content)
-}
+// N-APR-001：本文件原 AbyssTheme（系统暗色 + Android 12 动态取色 + 自写双板）
+// 已由 appearance/AbyssAppearanceTheme.kt 接管（宿主外观快照唯一事实源）；
+// 旧入口删除以防双事实源（门禁 tools/appearance_follow_gate.py M3）。
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -504,6 +499,11 @@ private fun AboutTab(info: RuntimeInfo) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Linux 运行环境", style = MaterialTheme.typography.headlineSmall)
                     Text("为其他插件提供 PRoot 用户态 Linux 会话：命令执行、交互终端、文件读写、软件包安装与常驻服务进程。")
+                    Spacer(Modifier.height(4.dp))
+                    // N-APR-001 · 外观同步状态条（三态诚实展示：已同步 / 同步中 / 未跟随 + 错误码）。
+                    com.abyss.plugin.linux.appearance.AppearanceStatusChip(
+                        client = com.abyss.plugin.linux.appearance.AppearanceClientHub.shared,
+                    )
                     Spacer(Modifier.height(4.dp))
                     Text("插件版本 ${info.pluginVersion} · HOST_API ${info.hostApi}")
                     Text("PRoot ${BundledAssets.ENGINE_VERSION}（GPL-2.0-or-later）")

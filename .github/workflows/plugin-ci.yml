@@ -63,12 +63,17 @@ jobs:
       - name: Manifest migration idempotency (plugin.json v2 -> v3)
         run: python3 tools/migrate_v3.py --check plugin.json
 
+      # N-APR-001 · 外观跟随门禁（契约镜像哈希 / 字体资产 / 零裸调 / 声明 / 诚实文案 / 鉴权锚）
+      - name: Appearance follow gate (abyss-appearance-v1)
+        run: python3 tools/appearance_follow_gate.py
+
       - name: Gate self-tests (bad samples must fail)
         run: |
           python3 tools/extension_point_lint.py --self-test
           python3 tools/capability_compat.py --self-test
           python3 tools/migrate_v3.py --self-test
           python3 tools/apk_size_gate.py --self-test
+          python3 tools/appearance_follow_gate.py --self-test
 
   # ── 构建 + 纯 JVM 单测（本仓不做本地编译：全部编译验证走 GitHub
   # Actions，ubuntu-latest 自带 Android SDK cmdline-tools，Gradle 8.14

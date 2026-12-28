@@ -264,6 +264,7 @@
   ],
   "assetChannel": "https://raw.githubusercontent.com/abyss-tool/abyss-plugin-linux/main/assets/index.json",
   "packageName": "com.abyss.plugin.linux",
+  "appearance": "abyss-appearance-v1",
   "entry": "com.abyss.plugin.linux.LinuxRuntimeService",
   "repo": "abyss-tool/abyss-plugin-linux",
   "patchChannel": "https://raw.githubusercontent.com/abyss-tool/abyss-plugin-linux/main/patches/index.json",
