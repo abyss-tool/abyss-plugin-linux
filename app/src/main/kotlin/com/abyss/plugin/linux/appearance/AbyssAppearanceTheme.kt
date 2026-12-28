@@ -205,17 +205,18 @@ internal fun shapesOf(snapshot: AppearanceSnapshot): Shapes {
     fun shape(role: String): CornerBasedShape {
         val radius = snapshot.shapes.getValue(role).dp
         // shapeCut = true → HUD 赛博档切角阶梯（与宿主 HudNoRoundShapes 同语义）。
-        // 返回类型钉 CornerBasedShape：material3 1.4 的 Shapes 构造参数即该类型。
+        // 返回类型钉 CornerBasedShape：Shapes 构造参数即该类型。
         return if (snapshot.shapeCut) CutCornerShape(radius) else RoundedCornerShape(radius)
     }
+    // material3 1.4 的 8 参构造与 Expressive 槽位（largeIncreased 等）均为
+    // internal：五个基础槽位逐角色重建（经典 M3 组件的全部消费面），三个
+    // Expressive 槽位沿用库缺省 —— 契约仍携带全 8 槽位（快照前向兼容），
+    // 插件升级 material3 1.5 后可切换到全量重建。
     return Shapes(
         extraSmall = shape("extraSmall"),
         small = shape("small"),
         medium = shape("medium"),
         large = shape("large"),
         extraLarge = shape("extraLarge"),
-        largeIncreased = shape("largeIncreased"),
-        extraLargeIncreased = shape("extraLargeIncreased"),
-        extraExtraLarge = shape("extraExtraLarge"),
     )
 }
