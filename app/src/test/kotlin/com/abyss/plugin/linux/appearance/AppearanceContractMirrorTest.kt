@@ -1,8 +1,9 @@
 package com.abyss.plugin.linux.appearance
 
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertTrue
+// 本仓单测基座是 JUnit 4（与 :session / :probe 等模块同款），非 kotlin.test。
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
 
 /**
  * N-APR-001 · 契约镜像单测（与主仓 AppearanceContractTest 分工：这里钉
