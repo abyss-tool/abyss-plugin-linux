@@ -1,5 +1,6 @@
 package com.abyss.plugin.linux.appearance
 
+import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
@@ -10,7 +11,6 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -202,9 +202,10 @@ private fun familyOf(id: AppearanceFontFamilyId): FontFamily = when (id) {
 }
 
 internal fun shapesOf(snapshot: AppearanceSnapshot): Shapes {
-    fun shape(role: String): Shape {
+    fun shape(role: String): CornerBasedShape {
         val radius = snapshot.shapes.getValue(role).dp
         // shapeCut = true → HUD 赛博档切角阶梯（与宿主 HudNoRoundShapes 同语义）。
+        // 返回类型钉 CornerBasedShape：material3 1.4 的 Shapes 构造参数即该类型。
         return if (snapshot.shapeCut) CutCornerShape(radius) else RoundedCornerShape(radius)
     }
     return Shapes(
