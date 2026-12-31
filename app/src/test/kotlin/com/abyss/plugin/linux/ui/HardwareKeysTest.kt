@@ -35,6 +35,8 @@ class HardwareKeysTest {
         assertEquals("\u0004", HardwareKeys.sequenceFor(Key.D, ctrl = true, alt = false, shift = false, applicationCursorKeys = false))
         assertEquals("\u001b1", HardwareKeys.sequenceFor(Key.One, ctrl = false, alt = true, shift = false, applicationCursorKeys = false))
         assertEquals("\u001bb", HardwareKeys.sequenceFor(Key.B, ctrl = false, alt = true, shift = false, applicationCursorKeys = false))
+        // Alt+Shift+字母才发大写
+        assertEquals("\u001bB", HardwareKeys.sequenceFor(Key.B, ctrl = false, alt = true, shift = true, applicationCursorKeys = false))
     }
 
     @Test

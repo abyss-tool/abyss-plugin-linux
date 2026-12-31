@@ -21,7 +21,9 @@ internal object HardwareKeys {
             return TerminalInput.ctrl(letter)
         }
         if (alt) {
-            val letter = letterOf(key) ?: digitOf(key) ?: return null
+            // Alt+字母按 xterm 惯例发「ESC + 小写字母」；按住 Shift 才发大写。
+            val letter = letterOf(key)?.let { if (shift) it else it.lowercaseChar() }
+                ?: digitOf(key) ?: return null
             return "$esc$letter"
         }
         return when (key) {
