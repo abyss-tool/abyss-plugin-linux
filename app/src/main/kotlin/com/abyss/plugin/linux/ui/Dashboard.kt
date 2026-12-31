@@ -1,10 +1,10 @@
 package com.abyss.plugin.linux.ui
 
 import android.content.Intent
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,15 +19,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShoppingCart
-import androidx.compose.material.icons.filled.List
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,10 +41,8 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,31 +53,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.abyss.plugin.linux.asset.ApkMirror
 import com.abyss.plugin.linux.asset.BundledAssets
 import com.abyss.plugin.linux.probe.EngineProbe
 import com.abyss.plugin.linux.runtime.RuntimeKernel
-import com.abyss.plugin.linux.runtime.api.RuntimeDomain
-import com.abyss.plugin.linux.runtime.api.RuntimeInfo
 import com.abyss.plugin.linux.runtime.api.HostContractActions
+import com.abyss.plugin.linux.runtime.api.RuntimeInfo
 import com.abyss.plugin.linux.runtime.api.ShizukuAuthState
 
 /**
- * 面板入口：状态 / 终端 / 软件包 / 文件 / 关于五个页签。
+ * 面板入口：终端 / 轚件包 / 文件 / 设置四个页签，默认落在终端。
  *
  * 扩展点承载（abyss-extension-v1）：宿主经 `ACTION_EXTENSION_OPEN` + `extensionId` extra
- * 直接打开某个面板（见 [DashTab.fromIntent]）；不带动作串时从「状态」页进入。
+ * 直接打开某个面板（见 [DashTab.fromIntent]）；「环境状态」「关于与许可」两个扩展都落到设置页。
  */
 class MainActivity : ComponentActivity() {
 
     private val frame = mutableIntStateOf(0)
-    private val initialTab = mutableIntStateOf(DashTab.STATUS.index)
+    private val initialTab = mutableIntStateOf(DashTab.TERMINAL.index)
     private lateinit var controller: DashboardController
 
     override fun onStart() {
@@ -113,25 +108,25 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        // 只断开终端并停掉后台线程；会话与工作区由进程级 RuntimeKernel 保留，下次打开直接复用。
         controller.close()
         super.onDestroy()
     }
 }
 
-/** 面板页签；[extensionId] 是该面板对应的扩展声明 id（plugin.json.extensions[]）。 */
-internal enum class DashTab(val index: Int, val label: String, val icon: ImageVector, val extensionId: String) {
-    STATUS(0, "状态", Icons.Filled.Home, "abyss-plugin-linux.status"),
-    TERMINAL(1, "终端", Icons.Filled.Build, "abyss-plugin-linux.terminal"),
-    PACKAGES(2, "软件包", Icons.Filled.ShoppingCart, "abyss-plugin-linux.packages"),
-    FILES(3, "文件", Icons.Filled.List, "abyss-plugin-linux.files"),
-    ABOUT(4, "关于", Icons.Filled.Info, "abyss-plugin-linux.about");
+/** 面板页签；[extensionIds] 是落在该页签的扩展声明 id（plugin.json.extensions[]）。 */
+internal enum class DashTab(val index: Int, val label: String, val icon: ImageVector, val extensionIds: Set<String>) {
+    TERMINAL(0, "终端", Icons.Filled.Build, setOf("abyss-plugin-linux.terminal")),
+    PACKAGES(1, "软件包", Icons.Filled.ShoppingCart, setOf("abyss-plugin-linux.packages")),
+    FILES(2, "文件", Icons.Filled.List, setOf("abyss-plugin-linux.files")),
+    SETTINGS(3, "设置", Icons.Filled.Settings, setOf("abyss-plugin-linux.status", "abyss-plugin-linux.about"));
 
     companion object {
-        /** 由打开面板的 Intent 解析初始页签：扩展点动作串按 extensionId 路由，未知 id 回到「状态」。 */
+        /** 由打开面板的 Intent 解析初始页签：扩展点动作串按 extensionId 路由，未知 id 回到「终端」。 */
         fun fromIntent(intent: Intent?): Int {
-            if (intent?.action != HostContractActions.ACTION_EXTENSION_OPEN) return STATUS.index
+            if (intent?.action != HostContractActions.ACTION_EXTENSION_OPEN) return TERMINAL.index
             val id = intent.getStringExtra(HostContractActions.EXTRA_EXTENSION_ID)
-            return entries.firstOrNull { it.extensionId == id }?.index ?: STATUS.index
+            return entries.firstOrNull { id in it.extensionIds }?.index ?: TERMINAL.index
         }
     }
 }
@@ -142,7 +137,7 @@ internal enum class DashTab(val index: Int, val label: String, val icon: ImageVe
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun Dashboard(controller: DashboardController, frame: Int, initialTab: Int = DashTab.STATUS.index) {
+internal fun Dashboard(controller: DashboardController, frame: Int, initialTab: Int = DashTab.TERMINAL.index) {
     val tab = remember { mutableIntStateOf(initialTab) }
     val snackbar = remember { SnackbarHostState() }
     var showMirrorDialog by remember { mutableStateOf(false) }
@@ -161,14 +156,20 @@ internal fun Dashboard(controller: DashboardController, frame: Int, initialTab: 
         }
     }
 
-    val currentTab = DashTab.entries.firstOrNull { it.index == tab.intValue } ?: DashTab.STATUS
+    val currentTab = DashTab.entries.firstOrNull { it.index == tab.intValue } ?: DashTab.TERMINAL
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(currentTab.label) },
+                title = {
+                    val title = controller.terminal.title.takeIf { currentTab == DashTab.TERMINAL && it.isNotBlank() }
+                    Text(title ?: currentTab.label, maxLines = 1)
+                },
                 actions = {
-                    IconButton(onClick = { controller.reprobe() }, enabled = !controller.busy) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "重新自检")
+                    // 只在设置页放「刷新」：终端页的刷新没有意义，重新自检收进诊断区，避免同一动作三个入口。
+                    if (currentTab == DashTab.SETTINGS) {
+                        IconButton(onClick = { controller.refreshAll() }, enabled = !controller.busy) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "刷新状态")
+                        }
                     }
                     if (controller.busy) {
                         CircularProgressIndicator(
@@ -195,12 +196,12 @@ internal fun Dashboard(controller: DashboardController, frame: Int, initialTab: 
     ) { padding ->
         androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             when (tab.intValue) {
-                DashTab.TERMINAL.index -> TerminalTab(controller)
+                DashTab.TERMINAL.index -> TerminalTab(controller, onOpenSettings = { tab.intValue = DashTab.SETTINGS.index })
                 DashTab.PACKAGES.index -> PackagesTab(controller)
                 DashTab.FILES.index -> FilesTab(controller)
-                DashTab.ABOUT.index -> AboutTab(controller.info)
-                else -> StatusTab(
+                else -> SettingsTab(
                     controller,
+                    onOpenTerminal = { tab.intValue = DashTab.TERMINAL.index },
                     onMirrorClick = { showMirrorDialog = true },
                     onResetClick = { showResetDialog = true },
                 )
@@ -262,255 +263,248 @@ internal fun Dashboard(controller: DashboardController, frame: Int, initialTab: 
     }
 }
 
+/**
+ * 设置页：一张状态卡（结论 + 下一步动作）→ 快捷设置 → 存储占用 → 可折叠诊断 → 关于 → 重置。
+ * 面向用户只说「能不能用、下一步做什么」；执行宿主、组件版本、执行域等诊断信息默认折叠。
+ */
 @Composable
-private fun StatusTab(controller: DashboardController, onMirrorClick: () -> Unit, onResetClick: () -> Unit) {
+private fun SettingsTab(controller: DashboardController, onOpenTerminal: () -> Unit, onMirrorClick: () -> Unit, onResetClick: () -> Unit) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { HeroCard(controller) }
-        item { PayloadCard(controller, onResetClick) }
-        item { StorageCard(controller) }
-        item { HostCard(controller) }
-        item { DomainCard(controller.info) }
-        item { ShizukuCard(controller) }
-        item { SettingsCard(controller, onMirrorClick) }
+        item { StatusCard(controller, onOpenTerminal) }
+        item { QuickSettingsCard(controller, onMirrorClick) }
+        item { StorageRow(controller) }
+        item { DiagnosticsCard(controller) }
+        item { AboutCard(controller.info) }
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                TextButton(onClick = onResetClick, enabled = !controller.busy) {
+                    Text("重置运行环境…", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
     }
 }
 
-/** 首屏总览：一句话说明运行环境现在能不能用，以及下一步该做什么。 */
+/** 状态结论 + 唯一主操作：就绪 → 打开终端；安装中 → 进度；受阻 → 授权 / 指引。 */
 @Composable
-private fun HeroCard(controller: DashboardController) {
+private fun StatusCard(controller: DashboardController, onOpenTerminal: () -> Unit) {
     val info = controller.info
     val decision = controller.decision
     val ready = info.assetsReady && decision?.level == EngineProbe.Level.SANDBOX
     val degraded = info.assetsReady && decision?.level == EngineProbe.Level.SHELL
+    val shizuku = info.shizukuState
     val (title, subtitle) = when {
-        !info.assetsReady -> "正在安装内置组件" to "首次启动需要解包并校验 PRoot 引擎与 Alpine 根文件系统，请稍候。"
-        ready -> "Linux 运行环境已就绪" to "应用沙箱内可直接使用终端、软件包与文件面板。"
-        degraded -> "运行环境可用（降级模式）" to "当前由 Shizuku 的 ADB shell 身份运行，不支持交互终端，其余功能照常。"
+        controller.busy -> "正在准备运行环境" to "首次启动需要解包并校验内置组件，通常几秒钟。"
+        !info.assetsReady -> "内置组件未就绪" to "解包或校验失败。点右上角刷新重试；仍失败请重置运行环境或重装插件。"
+        ready -> "Linux 环境已就绪" to "可以直接使用终端、安装软件包、管理文件。"
+        degraded -> "Linux 环境可用（单命令模式）" to "应用沙箱内无法启动引擎，现由 Shizuku 代为运行：软件包与文件照常，终端只能逐条执行命令。"
+        decision?.code == EngineProbe.CODE_SHIZUKU_NOT_RUNNING ->
+            "需要先启动 Shizuku" to "应用沙箱内无法启动 Linux 引擎。请先启动 Shizuku（无线调试或电脑 ADB），再回到这里授权。"
+        decision?.code == EngineProbe.CODE_SHIZUKU_NOT_GRANTED ->
+            "需要 Shizuku 授权" to "应用沙箱内无法启动 Linux 引擎。请为「Linux 运行环境」授权 Shizuku 后重试。"
         decision != null -> "运行环境受阻" to decision.humanMessage
-        else -> "尚未自检" to "点击右上角刷新或「安装 / 校验」开始。"
+        else -> "尚未完成自检" to "点右上角刷新重新检测。"
     }
     Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title, style = MaterialTheme.typography.headlineSmall)
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(title, style = MaterialTheme.typography.titleLarge)
             Text(subtitle, style = MaterialTheme.typography.bodyMedium)
-        }
-    }
-}
-
-@Composable
-private fun PayloadCard(controller: DashboardController, onResetClick: () -> Unit) {
-    val info = controller.info
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("内置组件", style = MaterialTheme.typography.titleMedium)
-            ListItem(
-                leadingContent = { Icon(Icons.Filled.Build, contentDescription = null) },
-                headlineContent = { Text("PRoot 引擎 ${BundledAssets.ENGINE_VERSION}") },
-                supportingContent = {
-                    Text(if (info.engineVersions.containsKey(BundledAssets.ENGINE_NAME)) "已随包安装" else "尚未安装")
-                },
-                trailingContent = {
-                    StateBadge(ok = info.engineVersions.isNotEmpty(), okText = "就绪", badText = "缺失")
-                },
-            )
-            ListItem(
-                leadingContent = { Icon(Icons.Filled.Home, contentDescription = null) },
-                headlineContent = { Text("Alpine 根文件系统 ${BundledAssets.ROOTFS_VERSION}") },
-                supportingContent = { Text("架构 aarch64 · 随 APK 分发，首次启动解包") },
-                trailingContent = { StateBadge(ok = info.assetsReady, okText = "就绪", badText = "安装中") },
-            )
-            LinearProgressIndicator(
-                progress = { if (info.assetsReady) 1f else 0.35f },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { controller.prepare() }, enabled = !controller.busy) { Text("安装 / 校验") }
-                OutlinedButton(onClick = { controller.refresh() }) { Text("刷新状态") }
-                OutlinedButton(onClick = onResetClick, enabled = !controller.busy) { Text("重置环境") }
+            if (controller.busy) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    when {
+                        ready || degraded -> Button(onClick = onOpenTerminal) { Text("打开终端") }
+                        shizuku == ShizukuAuthState.NOT_RUNNING || shizuku == ShizukuAuthState.NOT_INSTALLED ->
+                            OutlinedButton(onClick = { controller.refreshAll() }, enabled = !controller.busy) { Text("已启动，重新检测") }
+                        decision?.code == EngineProbe.CODE_SHIZUKU_NOT_GRANTED ->
+                            Button(onClick = { controller.requestShizuku() }) { Text("授权 Shizuku") }
+                        else -> OutlinedButton(onClick = { controller.refreshAll() }, enabled = !controller.busy) { Text("重新检测") }
+                    }
+                    if (degraded) {
+                        OutlinedButton(onClick = onOpenTerminal) { Text("软件包") }
+                    }
+                }
             }
         }
     }
 }
 
-/** 纯展示的状态标记：只读信息没有可触发的动作，因此不用带 onClick 的交互组件。 */
+/** 快捷设置：镜像源 / 终端字号 / 高级（优先 Shizuku）。 */
 @Composable
-private fun StateBadge(ok: Boolean, okText: String, badText: String) {
-    Surface(
-        shape = MaterialTheme.shapes.small,
-        color = if (ok) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.errorContainer,
-        contentColor = if (ok) {
-            MaterialTheme.colorScheme.onSecondaryContainer
-        } else {
-            MaterialTheme.colorScheme.onErrorContainer
-        },
-    ) {
-        Text(
-            text = if (ok) okText else badText,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            style = MaterialTheme.typography.labelMedium,
+private fun QuickSettingsCard(controller: DashboardController, onMirrorClick: () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(vertical = 4.dp)) {
+            ListItem(
+                headlineContent = { Text("apk 镜像源") },
+                supportingContent = { Text(controller.mirror.label) },
+                trailingContent = { TextButton(onClick = onMirrorClick) { Text("切换") } },
+            )
+            ListItem(
+                headlineContent = { Text("终端字号") },
+                supportingContent = { Text("${controller.fontSizeSp.toInt()} sp · 也可在终端双指缩放") },
+                trailingContent = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            onClick = { controller.setFontSize(controller.fontSizeSp - 1f) },
+                            enabled = controller.fontSizeSp > DashboardController.MIN_FONT_SP,
+                        ) { Text("−") }
+                        Text(
+                            text = controller.fontSizeSp.toInt().toString(),
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.width(28.dp),
+                        )
+                        TextButton(
+                            onClick = { controller.setFontSize(controller.fontSizeSp + 1f) },
+                            enabled = controller.fontSizeSp < DashboardController.MAX_FONT_SP,
+                        ) { Text("+") }
+                    }
+                },
+            )
+            ListItem(
+                headlineContent = { Text("优先使用 Shizuku（高级）") },
+                supportingContent = {
+                    Text(
+                        if (controller.preferShell) {
+                            "沙箱内能启动引擎时也改走 Shizuku：该方式不支持交互终端，只在沙箱模式出问题时使用。"
+                        } else {
+                            "默认关闭：沙箱内能启动引擎就用沙箱（支持交互终端），启动不了才自动改用 Shizuku。"
+                        },
+                    )
+                },
+                trailingContent = {
+                    Switch(checked = controller.preferShell, onCheckedChange = { controller.setPreferShell(it) })
+                },
+            )
+        }
+    }
+}
+
+/** 存储占用一行 + 刷新（只刷新占用统计，不再触发整套安装流程）。 */
+@Composable
+private fun StorageRow(controller: DashboardController) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        ListItem(
+            headlineContent = { Text("存储占用") },
+            supportingContent = {
+                Text("系统 ${formatBytes(controller.storage.rootfsBytes)}（含已安装软件包）· 工作区 ${formatBytes(controller.storage.workspaceBytes)}")
+            },
+            trailingContent = {
+                IconButton(onClick = { controller.refreshAll() }, enabled = !controller.busy) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "刷新存储占用")
+                }
+            },
         )
     }
 }
 
+/** 诊断信息（默认折叠）：执行方式 / Shizuku / 内置组件 / 执行域 —— 用人话，不露枚举名与工单号。 */
 @Composable
-private fun StorageCard(controller: DashboardController) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("存储占用（近似）", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                TextButton(onClick = { controller.prepare() }, enabled = !controller.busy) { Text("刷新") }
-            }
-            Text("根文件系统 ${formatBytes(controller.storage.rootfsBytes)}（含已安装软件包）", style = MaterialTheme.typography.bodySmall)
-            Text("会话工作区 ${formatBytes(controller.storage.workspaceBytes)}", style = MaterialTheme.typography.bodySmall)
-        }
-    }
-}
-
-@Composable
-private fun HostCard(controller: DashboardController) {
+private fun DiagnosticsCard(controller: DashboardController) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
     val decision = controller.decision
-    val label = when (decision?.level) {
+    val hostLabel = when (decision?.level) {
         EngineProbe.Level.SANDBOX -> "应用沙箱（支持交互终端）"
         EngineProbe.Level.SHELL -> "Shizuku · ADB shell（不支持交互终端）"
         EngineProbe.Level.BLOCKED -> "受阻"
-        null -> "未自检"
+        null -> "尚未检测"
     }
-    Card(modifier = Modifier.fillMaxWidth()) {
-        ListItem(
-            leadingContent = { Icon(Icons.Filled.Build, contentDescription = null) },
-            headlineContent = { Text("执行宿主 · $label") },
-            supportingContent = {
-                Text(decision?.humanMessage ?: "尚未完成自检：点击右上角刷新或「安装 / 校验」开始")
-            },
-            trailingContent = {
-                AssistChip(onClick = { controller.reprobe() }, label = { Text("重新自检") }, enabled = !controller.busy)
-            },
-        )
-    }
-}
-
-@Composable
-private fun DomainCard(info: RuntimeInfo) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("执行域", style = MaterialTheme.typography.titleMedium)
-            info.domains.forEach { domain ->
-                ListItem(
-                    leadingContent = { Icon(Icons.Filled.Settings, contentDescription = null) },
-                    headlineContent = { Text(domain.id.name) },
-                    supportingContent = {
-                        val features = domain.features.joinToString(" · ") { it.id }
-                        Text(
-                            when {
-                                features.isNotEmpty() -> "用户态域 · $features"
-                                domain.id == RuntimeDomain.UML_GUEST -> "真内核域 · 规划中（LIN-006），当前版本尚未提供"
-                                else -> "完整系统域 · 规划中，当前版本尚未提供"
-                            },
-                        )
-                    },
-                )
-            }
-            HorizontalDivider()
-            Text("HOST_API ${info.hostApi} · 插件版本 ${info.pluginVersion}", style = MaterialTheme.typography.bodySmall)
-        }
-    }
-}
-
-@Composable
-private fun ShizukuCard(controller: DashboardController) {
-    val state = controller.info.shizukuState
-    val label = when (state) {
+    val shizuku = controller.info.shizukuState
+    val shizukuLabel = when (shizuku) {
         ShizukuAuthState.NOT_INSTALLED -> "未安装"
         ShizukuAuthState.NOT_RUNNING -> "未运行"
         ShizukuAuthState.NOT_GRANTED -> "未授权"
         else -> "已授权"
     }
     Card(modifier = Modifier.fillMaxWidth()) {
-        ListItem(
-            leadingContent = { Icon(Icons.Filled.Lock, contentDescription = null) },
-            headlineContent = { Text("Shizuku · $label") },
-            supportingContent = {
-                Text("仅在应用沙箱内无法使用 ptrace 时启用；届时由 Shizuku 的 ADB shell 身份代为运行")
-            },
-            trailingContent = {
-                TextButton(onClick = { controller.requestShizuku() }, enabled = state != ShizukuAuthState.NOT_INSTALLED) {
-                    Text("授权")
-                }
-            },
-        )
-    }
-}
-
-@Composable
-private fun SettingsCard(controller: DashboardController, onMirrorClick: () -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("设置", style = MaterialTheme.typography.titleMedium)
+        Column(Modifier.padding(vertical = 4.dp)) {
             ListItem(
-                leadingContent = { Icon(Icons.Filled.Home, contentDescription = null) },
-                headlineContent = { Text("apk 镜像源") },
-                supportingContent = { Text(controller.mirror.label) },
-                trailingContent = { TextButton(onClick = onMirrorClick) { Text("切换") } },
-            )
-            ListItem(
-                headlineContent = { Text("优先使用 Shizuku") },
-                supportingContent = { Text("沙箱自检通过时也改走 ADB shell 身份（不支持交互终端）") },
+                headlineContent = { Text("诊断信息") },
+                supportingContent = { Text("执行方式、Shizuku 授权、内置组件版本") },
                 trailingContent = {
-                    Switch(checked = controller.preferShell, onCheckedChange = { controller.setPreferShell(it) })
+                    IconButton(onClick = { expanded = !expanded }) {
+                        Icon(
+                            if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                            contentDescription = if (expanded) "收起诊断信息" else "展开诊断信息",
+                        )
+                    }
                 },
             )
-            ListItem(
-                headlineContent = { Text("保留会话工作区") },
-                supportingContent = { Text("会话关闭后不删除 /workspace 内的文件，便于多次构建复用") },
-                trailingContent = {
-                    Switch(checked = controller.keepWorkspace, onCheckedChange = { controller.setKeepWorkspace(it) })
-                },
-            )
-            ListItem(
-                headlineContent = { Text("终端字号 ${controller.fontSizeSp.toInt()} sp") },
-                supportingContent = { Text("调整后终端行列数自动重算") },
-                trailingContent = {
-                    Slider(
-                        value = controller.fontSizeSp,
-                        onValueChange = { controller.setFontSize(it) },
-                        valueRange = DashboardController.MIN_FONT_SP..DashboardController.MAX_FONT_SP,
-                        steps = ((DashboardController.MAX_FONT_SP - DashboardController.MIN_FONT_SP).toInt() - 1),
-                        modifier = Modifier.width(160.dp),
+            AnimatedVisibility(visible = expanded) {
+                Column {
+                    ListItem(
+                        headlineContent = { Text("执行方式：$hostLabel") },
+                        supportingContent = { Text(decision?.humanMessage ?: "尚未完成检测") },
+                        trailingContent = {
+                            TextButton(onClick = { controller.reprobe() }, enabled = !controller.busy) { Text("重新检测") }
+                        },
                     )
-                },
-            )
+                    ListItem(
+                        headlineContent = { Text("Shizuku：$shizukuLabel") },
+                        supportingContent = {
+                            Text(
+                                when (shizuku) {
+                                    ShizukuAuthState.NOT_INSTALLED -> "未检测到 Shizuku。只有应用沙箱内无法启动引擎时才需要它。"
+                                    ShizukuAuthState.NOT_RUNNING -> "Shizuku 未运行 —— 重启手机后通常需要重新启动它。"
+                                    ShizukuAuthState.NOT_GRANTED -> "点右侧为「Linux 运行环境」授权。"
+                                    else -> "已授权。沙箱内无法启动引擎时会自动改由它运行。"
+                                },
+                            )
+                        },
+                        trailingContent = {
+                            if (shizuku == ShizukuAuthState.NOT_GRANTED) {
+                                TextButton(onClick = { controller.requestShizuku() }) { Text("授权") }
+                            }
+                        },
+                    )
+                    HorizontalDivider()
+                    ListItem(
+                        headlineContent = { Text("内置组件") },
+                        supportingContent = {
+                            Text(
+                                "PRoot 引擎 ${BundledAssets.ENGINE_VERSION} · Alpine ${BundledAssets.ROOTFS_VERSION}（aarch64）" +
+                                    if (controller.info.assetsReady) " · 已就绪" else " · 未就绪",
+                            )
+                        },
+                    )
+                    ListItem(
+                        headlineContent = { Text("执行方式（引擎类型）") },
+                        supportingContent = {
+                            Column {
+                                Text("PRoot 用户态 — 当前使用", style = MaterialTheme.typography.bodySmall)
+                                Text("QEMU 完整系统 — 规划中，当前版本不提供", style = MaterialTheme.typography.bodySmall)
+                                Text("UML 真内核 — 规划中，当前版本不提供", style = MaterialTheme.typography.bodySmall)
+                            }
+                        },
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun AboutTab(info: RuntimeInfo) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Linux 运行环境", style = MaterialTheme.typography.headlineSmall)
-                    Text("为其他插件提供 PRoot 用户态 Linux 会话：命令执行、交互终端、文件读写、软件包安装与常驻服务进程。")
-                    Spacer(Modifier.height(4.dp))
-                    // N-APR-001 · 外观同步状态条（三态诚实展示：已同步 / 同步中 / 未跟随 + 错误码）。
-                    com.abyss.plugin.linux.appearance.AppearanceStatusChip(
-                        client = com.abyss.plugin.linux.appearance.AppearanceClientHub.shared,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text("插件版本 ${info.pluginVersion} · HOST_API ${info.hostApi}")
-                    Text("PRoot ${BundledAssets.ENGINE_VERSION}（GPL-2.0-or-later）")
-                    Text("Alpine 根文件系统 ${BundledAssets.ROOTFS_VERSION}（各软件包沿用上游许可）")
-                    Text("终端与进程派生助手 libabyss_linux_pty（随本插件，Apache-2.0）")
-                }
-            }
+private fun AboutCard(info: RuntimeInfo) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Linux 运行环境", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "为其他插件提供 PRoot 用户态 Linux 会话：命令执行、交互终端、文件读写、软件包安装与常驻服务进程。",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            // N-APR-001 · 外观同步状态条（三态诚实展示：已同步 / 同步中 / 未跟随 + 错误码）。
+            com.abyss.plugin.linux.appearance.AppearanceStatusChip(
+                client = com.abyss.plugin.linux.appearance.AppearanceClientHub.shared,
+            )
+            Text(
+                "插件版本 ${info.pluginVersion} · PRoot ${BundledAssets.ENGINE_VERSION}（GPL-2.0-or-later）· " +
+                    "Alpine 根文件系统 ${BundledAssets.ROOTFS_VERSION}（各软件包沿用上游许可）",
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
     }
 }

@@ -1,17 +1,20 @@
 package com.abyss.plugin.linux.ui
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -28,40 +31,49 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 
 /**
- * 终端页签：网格绘制的终端视图（[TerminalScreen]）+ 附加按键栏；当前宿主不支持 PTY
+ * 终端页签：网格绘制的终端视图（[TerminalScreen]）+ 附加按键栏；当前执行方式不支持 PTY
  * （Shizuku 壳身份）时降级为单命令模式，底部提供命令输入框。
+ *
+ * 打开失败且不会自动恢复时（例如运行环境受阻）显示原因与下一步动作，不再原地转圈。
  */
 @Composable
-internal fun TerminalTab(controller: DashboardController) {
-    // 自检占用后台线程（busy）时稍后重试，而不是永远停在「未就绪」的转圈上。
-    LaunchedEffect(controller.busy, controller.terminalReady) {
-        if (!controller.terminalReady && !controller.busy) controller.startTerminal()
+internal fun TerminalTab(controller: DashboardController, onOpenSettings: () -> Unit) {
+    // 自检占用后台线程（busy）时稍后重试；打开失败（terminalError 非空）时停止自动重试，
+    // 由用户点「重试」或去设置页处理后再连。
+    LaunchedEffect(controller.busy, controller.terminalReady, controller.terminalError) {
+        if (!controller.terminalReady && controller.terminalError == null && !controller.busy) controller.startTerminal()
     }
     var command by remember { mutableStateOf("") }
-    val cols: Int
-    val rows: Int
-    synchronized(controller.terminal) {
-        cols = controller.terminal.cols
-        rows = controller.terminal.rows
-    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (controller.terminalPiped) "单命令模式 · 当前宿主不支持交互终端" else "交互终端 · $cols×$rows",
+                text = if (controller.terminalPiped) "单命令模式 · 当前执行方式不支持交互终端" else "交互终端",
                 style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = { controller.clearTerminal() }) { Text("清屏") }
-            TextButton(onClick = { controller.startTerminal() }, enabled = !controller.busy) { Text("重连") }
+            TextButton(onClick = { controller.clearTerminal() }, enabled = controller.terminalReady) { Text("清屏") }
+            TextButton(onClick = { controller.startTerminal() }, enabled = !controller.busy && controller.terminalReady) { Text("重启 Shell") }
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             TerminalScreen(controller, modifier = Modifier.fillMaxSize())
-            if (!controller.terminalReady) {
-                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)) {
+            val error = controller.terminalError
+            when {
+                error != null -> BlockingOverlay(
+                    message = error,
+                    actions = {
+                        OutlinedButton(onClick = { controller.startTerminal() }, enabled = !controller.busy) { Text("重试") }
+                        Button(onClick = onOpenSettings) { Text("查看设置") }
+                    },
+                )
+                !controller.terminalReady -> Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
+                ) {
                     Column(
                         modifier = Modifier.fillMaxSize().padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -69,7 +81,7 @@ internal fun TerminalTab(controller: DashboardController) {
                     ) {
                         CircularProgressIndicator()
                         Text(
-                            text = if (controller.busy) "正在安装内置组件并自检……" else "正在连接 Alpine 容器……",
+                            text = if (controller.busy) "正在准备 Linux 环境（首次需要解包内置组件）……" else "正在连接 Alpine 容器……",
                             modifier = Modifier.padding(top = 12.dp),
                             style = MaterialTheme.typography.bodyMedium,
                         )
@@ -105,6 +117,27 @@ internal fun TerminalTab(controller: DashboardController) {
                     enabled = controller.terminalReady,
                 ) { Text("执行") }
             }
+        }
+    }
+}
+
+/** 终端打不开时的说明层：原因 + 下一步（不再显示无限转圈）。 */
+@Composable
+private fun BlockingOverlay(message: String, actions: @Composable () -> Unit) {
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(24.dp).verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text("终端暂时无法打开", style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = message,
+                modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { actions() }
         }
     }
 }
