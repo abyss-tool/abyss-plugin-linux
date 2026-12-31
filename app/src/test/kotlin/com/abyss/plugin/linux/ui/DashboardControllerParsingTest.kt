@@ -22,7 +22,8 @@ class DashboardControllerParsingTest {
         assertTrue(entries[0].isDirectory)
         assertEquals(12L, entries[3].sizeBytes)
         assertFalse(entries[3].isDirectory)
-        assertEquals(0L, entries[2].sizeBytes)
+        assertEquals(0L, entries[1].sizeBytes)
+        assertEquals(7L, entries[2].sizeBytes)
     }
 
     @Test

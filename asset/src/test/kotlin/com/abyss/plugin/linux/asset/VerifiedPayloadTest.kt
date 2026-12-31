@@ -164,7 +164,7 @@ class VerifiedPayloadTest {
 private class TarBuilder {
     private val out = ByteArrayOutputStream()
 
-    fun entry(name: String, content: ByteArray = ByteArray(0), type: Char = '0', mode: Int = 0o644, link: String = ""): TarBuilder {
+    fun entry(name: String, content: ByteArray = ByteArray(0), type: Char = '0', mode: Int = 0x1A4, link: String = ""): TarBuilder {
         val header = ByteArray(512)
         fun put(offset: Int, length: Int, value: String) {
             val bytes = value.toByteArray(Charsets.US_ASCII)
