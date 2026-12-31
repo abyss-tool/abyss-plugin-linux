@@ -1,9 +1,9 @@
 package com.abyss.plugin.linux.ui
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +30,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -41,7 +48,8 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
@@ -62,7 +70,13 @@ import kotlin.math.roundToInt
  * 输入：一层透明的文本框承接软键盘（回车 / 退格 / 粘贴照常），点击画面弹出键盘；
  * 退格靠「哨兵空格」识别 —— 文本框被删空即视为一次退格；为避免中文输入法在开始
  * 组词时先删哨兵的探测行为误发退格，退格延迟 120ms 发送，期间出现组词即取消。
- * 回滚历史：上下拖动画面查看（拖回底部或点击画面后回到最新输出）。
+ * 实体键盘经 [HardwareKeys] 映射为转义序列（方向 / Tab / Esc / Ctrl 组合 / 功能键）。
+ *
+ * 回滚历史：上下拖动画面查看（拖回底部或点击画面后回到最新输出）；双指缩放调整字号；
+ * 长按某一行为其文本复制到剪贴板。
+ *
+ * 重绘纪律：绘制块只读取 [DashboardController.terminalRevision] 与滚动偏移两项快照状态，
+ * 其它面板的刷新（列目录、装包、拖字号）不会再连带把终端整屏重画一遍。
  */
 @Composable
 internal fun TerminalScreen(controller: DashboardController, modifier: Modifier = Modifier) {
@@ -77,6 +91,7 @@ internal fun TerminalScreen(controller: DashboardController, modifier: Modifier 
     var scrollOffset by remember { mutableStateOf(0) }
     var field by remember { mutableStateOf(TextFieldValue(" ")) }
     var ctrlLatched by remember { mutableStateOf(false) }
+    var altLatched by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
@@ -102,53 +117,63 @@ internal fun TerminalScreen(controller: DashboardController, modifier: Modifier 
         val rows = (constraints.maxHeight / cell.height).coerceAtLeast(MIN_ROWS)
         LaunchedEffect(cols, rows) { controller.resizeTerminal(cols, rows) }
 
+        // 绘制块记住稳定引用：只有网格内容（terminalRevision）或滚动偏移变化时才重绘。
+        val drawBlock: DrawScope.() -> Unit = remember(cell, cols, rows, style, colors, controller) {
+            {
+                controller.terminalRevision.longValue // 快照读取：变化即触发重绘
+                val emulator = controller.terminal
+                val snapshot = synchronized(emulator) {
+                    val history = emulator.scrollbackLines()
+                    val limit = history.size
+                    if (scrollOffset > limit) scrollOffset = limit
+                    TerminalSnapshot(history, emulator.screenLines(), emulator.visibleCursor())
+                }
+                drawRect(colors.surface)
+                val total = snapshot.history.size + snapshot.screen.size
+                val first = (total - rows - scrollOffset).coerceAtLeast(0)
+                var visibleRow = 0
+                for (index in first until total) {
+                    if (visibleRow >= rows) break
+                    val line = if (index < snapshot.history.size) {
+                        snapshot.history[index]
+                    } else {
+                        snapshot.screen[index - snapshot.history.size]
+                    }
+                    drawTerminalLine(line, visibleRow, cols, cell.width, cell.height, textMeasurer, style, colors)
+                    visibleRow++
+                }
+                val cursor = snapshot.cursor
+                if (cursor != null && scrollOffset == 0) {
+                    val top = (snapshot.history.size - first + cursor.first) * cell.height
+                    drawRect(
+                        color = colors.onSurface.copy(alpha = 0.45f),
+                        topLeft = Offset(cursor.second * cell.width.toFloat(), top.toFloat()),
+                        size = Size(cell.width.toFloat(), cell.height.toFloat()),
+                    )
+                }
+            }
+        }
         Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(Unit) {
-                    detectTapGestures {
-                        scrollOffset = 0
-                        focusTerminal()
-                    }
-                }
-                .pointerInput(cell.height) {
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        val maxScroll = controller.terminal.scrollbackSize()
-                        scrollOffset = (scrollOffset - (dragAmount.y / cell.height).roundToInt()).coerceIn(0, maxScroll)
-                    }
-                },
-        ) {
+            modifier = Modifier.fillMaxSize(),
+        ) { drawBlock() }
+
+        /** 当前滚动位置下第 [visibleRow] 行的文本（长按复制用）。 */
+        fun lineTextAt(visibleRow: Int): String {
             val emulator = controller.terminal
-            val snapshot = synchronized(emulator) {
+            val line = synchronized(emulator) {
                 val history = emulator.scrollbackLines()
-                val limit = history.size
-                if (scrollOffset > limit) scrollOffset = limit
-                TerminalSnapshot(history, emulator.screenLines(), emulator.visibleCursor())
-            }
-            drawRect(surface)
-            val total = snapshot.history.size + snapshot.screen.size
-            val first = (total - rows - scrollOffset).coerceAtLeast(0)
-            var visibleRow = 0
-            for (index in first until total) {
-                if (visibleRow >= rows) break
-                val line = if (index < snapshot.history.size) {
-                    snapshot.history[index]
-                } else {
-                    snapshot.screen[index - snapshot.history.size]
+                val screen = emulator.screenLines()
+                val total = history.size + screen.size
+                val first = (total - rows - scrollOffset).coerceAtLeast(0)
+                val index = first + visibleRow
+                when {
+                    index < 0 -> null
+                    index < history.size -> history.getOrNull(index)
+                    index < total -> screen.getOrNull(index - history.size)
+                    else -> null
                 }
-                drawTerminalLine(line, visibleRow, cols, cell.width, cell.height, textMeasurer, style, colors)
-                visibleRow++
-            }
-            val cursor = snapshot.cursor
-            if (cursor != null && scrollOffset == 0) {
-                val top = (snapshot.history.size - first + cursor.first) * cell.height
-                drawRect(
-                    color = onSurface.copy(alpha = 0.45f),
-                    topLeft = Offset(cursor.second * cell.width.toFloat(), top.toFloat()),
-                    size = Size(cell.width.toFloat(), cell.height.toFloat()),
-                )
-            }
+            } ?: return ""
+            return line.plainText()
         }
 
         // 透明的软键盘承接层：值始终回到「哨兵空格」，输入一律即时转发给 PTY。
@@ -167,11 +192,20 @@ internal fun TerminalScreen(controller: DashboardController, modifier: Modifier 
                     text.isEmpty() -> scheduleBackspace()
                     text.length > 1 -> {
                         val inserted = text.substring(1)
-                        if (ctrlLatched) {
-                            inserted.firstOrNull()?.let { controller.sendKey(TerminalInput.ctrl(it.uppercaseChar())) }
-                            ctrlLatched = false
-                        } else if (inserted.isNotEmpty()) {
-                            controller.sendInput(inserted.replace("\n", "\r"))
+                        when {
+                            ctrlLatched -> {
+                                // Ctrl + 数字 / 空白 / 非 ASCII 没有 Ctrl 形态：按普通字符处理，不再崩溃。
+                                inserted.firstOrNull()?.let { first ->
+                                    val sequence = TerminalInput.ctrl(first)
+                                    if (sequence != null) controller.sendKey(sequence) else controller.sendInput(first.toString())
+                                }
+                                ctrlLatched = false
+                            }
+                            altLatched -> {
+                                inserted.firstOrNull()?.let { first -> controller.sendKey("${TerminalInput.ESC}$first") }
+                                altLatched = false
+                            }
+                            inserted.isNotEmpty() -> controller.sendInput(inserted.replace("\n", "\r"))
                         }
                     }
                 }
@@ -179,25 +213,97 @@ internal fun TerminalScreen(controller: DashboardController, modifier: Modifier 
             },
             textStyle = style.copy(color = Color.Transparent),
             cursorBrush = SolidColor(Color.Transparent),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+            keyboardOptions = KeyboardOptions(
+                // 终端输入：关闭自动纠错与大写锁定，否则输入法会「纠正」命令与路径
+                autoCorrect = false,
+                capitalization = KeyboardCapitalization.None,
+                keyboardType = KeyboardType.Text,
+            ),
             modifier = Modifier
                 .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = {
+                            scrollOffset = 0
+                            focusTerminal()
+                        },
+                        onLongPress = { offset ->
+                            val row = (offset.y / cell.height).toInt().coerceIn(0, rows - 1)
+                            val text = lineTextAt(row)
+                            if (text.isNotBlank()) {
+                                clipboard.setText(AnnotatedString(text))
+                                controller.postMessage("已复制本行")
+                            }
+                        },
+                    )
+                }
+                .pointerInput(cell.height) {
+                    var zoomAccumulator = 1f
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        if (zoom != 1f) {
+                            zoomAccumulator *= zoom
+                            if (zoomAccumulator > ZOOM_STEP || zoomAccumulator < 1f / ZOOM_STEP) {
+                                controller.setFontSize(controller.fontSizeSp * zoomAccumulator)
+                                zoomAccumulator = 1f
+                            }
+                        } else if (pan.y != 0f) {
+                            val maxScroll = controller.terminal.scrollbackSize()
+                            scrollOffset = (scrollOffset - (pan.y / cell.height).roundToInt()).coerceIn(0, maxScroll)
+                        }
+                    }
+                }
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    val applicationCursor = synchronized(controller.terminal) { controller.terminal.applicationCursorKeys }
+                    val sequence = HardwareKeys.sequenceFor(
+                        key = event.key,
+                        ctrl = event.isCtrlPressed,
+                        alt = event.isAltPressed,
+                        shift = event.isShiftPressed,
+                        applicationCursorKeys = applicationCursor,
+                    ) ?: return@onPreviewKeyEvent false
+                    controller.sendKey(sequence)
+                    true
+                }
                 .focusRequester(focusRequester),
         )
     }
 
     ExtraKeysRow(
         ctrlLatched = ctrlLatched,
-        onCtrlToggle = { ctrlLatched = !ctrlLatched },
+        altLatched = altLatched,
+        onCtrlToggle = { ctrlLatched = !ctrlLatched; if (ctrlLatched) altLatched = false },
+        onAltToggle = { altLatched = !altLatched; if (altLatched) ctrlLatched = false },
         onKey = { key -> controller.sendKey(key) },
         onPaste = { text -> controller.paste(text) },
         clipboardText = { clipboard.getText()?.text.orEmpty() },
+        onCopyScreen = {
+            val emulator = controller.terminal
+            val text = synchronized(emulator) { emulator.screenLines().joinToString("\n") { it.plainText().trimEnd() } }
+            if (text.isNotBlank()) {
+                clipboard.setText(AnnotatedString(text))
+                controller.postMessage("已复制当前屏幕")
+            }
+        },
     )
 }
 
 private const val MIN_COLS = 4
 private const val MIN_ROWS = 2
 private const val BACKSPACE_DEBOUNCE_MS = 120L
+
+/** 双指缩放累计超过该比例才调一档字号（避免抖动）。 */
+private const val ZOOM_STEP = 1.12f
+
+/** 一行的可读文本（跳过宽字符的续格；行尾空白裁掉）。 */
+internal fun TerminalEmulator.Line.plainText(): String {
+    val builder = StringBuilder()
+    for (code in codes) {
+        if (code != TerminalEmulator.WIDE_CONTINUATION && code != TerminalEmulator.SPACE) builder.appendCodePoint(code)
+        else if (code == TerminalEmulator.SPACE) builder.append(' ')
+    }
+    return builder.toString().trimEnd()
+}
 
 /** 终端配色：默认前景 / 背景跟随 Material 主题，其余取 256 色调色板或真彩色。 */
 private class TerminalColors(val onSurface: Color, val surface: Color) {
@@ -266,20 +372,24 @@ private fun DrawScope.drawTerminalLine(
     }
 }
 
-/** 附加按键栏：ESC / Tab / Ctrl 锁存 / 方向键 / 翻页 / 常用符号 / 粘贴。 */
+/** 附加按键栏：ESC / Tab / Ctrl 锁存 / Alt 锁存 / 方向键 / 翻页 / 常用符号 / 粘贴 / 复制屏。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ExtraKeysRow(
     ctrlLatched: Boolean,
+    altLatched: Boolean,
     onCtrlToggle: () -> Unit,
+    onAltToggle: () -> Unit,
     onKey: (String) -> Unit,
     onPaste: (String) -> Unit,
     clipboardText: () -> String,
+    onCopyScreen: () -> Unit,
 ) {
     Row(modifier = Modifier.horizontalScroll(rememberScrollState())) {
         KeyCap("ESC") { onKey(TerminalInput.ESC) }
         KeyCap("TAB") { onKey(TerminalInput.TAB) }
         KeyCap("CTRL", active = ctrlLatched, onClick = onCtrlToggle)
+        KeyCap("ALT", active = altLatched, onClick = onAltToggle)
         KeyCap("←") { onKey(TerminalInput.arrowKey('D')) }
         KeyCap("↑") { onKey(TerminalInput.arrowKey('A')) }
         KeyCap("↓") { onKey(TerminalInput.arrowKey('B')) }
@@ -288,10 +398,11 @@ private fun ExtraKeysRow(
         KeyCap("END") { onKey(TerminalInput.END_KEY) }
         KeyCap("PGUP") { onKey(TerminalInput.PAGE_UP) }
         KeyCap("PGDN") { onKey(TerminalInput.PAGE_DOWN) }
-        KeyCap("/"){ onKey("/") }
+        KeyCap("/") { onKey("/") }
         KeyCap("-") { onKey("-") }
         KeyCap("|") { onKey("|") }
         KeyCap("粘贴") { onPaste(clipboardText()) }
+        KeyCap("复制屏") { onCopyScreen() }
     }
 }
 
