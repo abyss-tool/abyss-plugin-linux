@@ -46,8 +46,8 @@ android {
         // execve。本项目经 GitHub Releases 侧载分发，不受 Play 政策约束
         //（详见主仓 docs/ANDROID_COMPAT.md / N-CMP-001 / SEC-007）。
         targetSdk = 28
-        versionCode = 5
-        versionName = "0.6.0"
+        versionCode = 6
+        versionName = "0.7.0"
     }
 
     // ── AIDL 契约编译：单一事实源在 :runtime-api/src/main/aidl ──────────

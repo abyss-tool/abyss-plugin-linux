@@ -1,7 +1,7 @@
 {
   "id": "abyss-plugin-linux",
   "name": "Linux 运行环境",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "manifestVersion": 3,
   "minHost": 2,
   "minApp": "0.10.0",
