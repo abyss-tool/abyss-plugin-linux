@@ -115,7 +115,7 @@ internal fun FilesTab(controller: DashboardController) {
                     } else {
                         Modifier.clickable(enabled = !controller.fileBusy) { controller.previewText(entry) }
                     },
-                    headlineContent = { Text(if (entry.isDirectory) "📁 ${entry.name}" else entry.name) },
+                    headlineContent = { Text(if (entry.isDirectory) "📁 ${entry.name}" else "📄 ${entry.name}") },
                     supportingContent = {
                         Text(if (entry.isDirectory) "目录" else formatBytes(entry.sizeBytes))
                     },
