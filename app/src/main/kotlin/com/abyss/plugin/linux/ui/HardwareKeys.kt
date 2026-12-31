@@ -60,7 +60,8 @@ internal object HardwareKeys {
 
     /** Android 键码 A..Z → 字母（Ctrl / Alt 组合只对字母与数字有意义）。 */
     private fun letterOf(key: Key): Char? {
-        val code = key.keyCode
+        // Key.keyCode 在当前 Compose 版本是 Long；Android 键码恒在 Int 范围内。
+        val code = key.keyCode.toInt()
         if (code in KEYCODE_A..KEYCODE_Z) return 'A' + (code - KEYCODE_A)
         return null
     }
