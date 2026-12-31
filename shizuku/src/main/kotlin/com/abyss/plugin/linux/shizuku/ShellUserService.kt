@@ -6,11 +6,11 @@ import android.system.Os
 import android.system.OsConstants
 import com.abyss.plugin.linux.asset.BundledAssets
 import com.abyss.plugin.linux.asset.TarExtractor
+import com.abyss.plugin.linux.asset.VerifiedPayload
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
-import java.security.DigestInputStream
-import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 import kotlin.concurrent.thread
@@ -163,7 +163,7 @@ class ShellUserService : IShellService.Stub() {
                 ?: throw IOException("APK 内缺少引擎资产")
             val engineTmp = File(engineDir, "proot.new")
             copyEntry(zip, engineEntry, engineTmp)
-            if (sha256(engineTmp) != engineSha256) {
+            if (VerifiedPayload.sha256Hex(engineTmp) != engineSha256) {
                 engineTmp.delete()
                 throw SecurityException("引擎哈希不符")
             }
@@ -177,22 +177,26 @@ class ShellUserService : IShellService.Stub() {
                 ?: throw IOException("APK 内缺少根文件系统资产")
             val rootfsEntry = zip.getEntry("assets/rootfs/$rootfsName") ?: throw IOException("APK 内缺少根文件系统资产")
             val staging = File(base, "rootfs.new")
+            val stagedArchive = File(base, "rootfs-download.tar.gz")
             staging.deleteRecursively()
             if (!staging.mkdirs()) throw IOException("无法创建根文件系统暂存目录")
-            val digest = MessageDigest.getInstance("SHA-256")
-            zip.getInputStream(rootfsEntry).use { input ->
-                TarExtractor.extractGzip(DigestInputStream(input, digest), staging)
+            // 先校验、后解包（与应用沙箱宿主同一套助手）：摘要命中钉死值才允许解包，
+            // 不再依赖 gzip 预读缓冲「恰好」读到文件尾来算整包摘要。
+            val verified = zip.getInputStream(rootfsEntry).use { input ->
+                VerifiedPayload.stage(input, stagedArchive, rootfsSha256)
             }
-            if (digest.digest().joinToString("") { "%02x".format(it) } != rootfsSha256) {
+            if (!verified) {
                 staging.deleteRecursively()
                 throw SecurityException("根文件系统整包哈希不符")
             }
+            FileInputStream(stagedArchive).use { archive -> TarExtractor.extractGzip(archive, staging) }
             writeText(File(staging, "etc/apk/repositories"), repositories)
             if (!File(staging, "etc/resolv.conf").exists()) {
                 writeText(File(staging, "etc/resolv.conf"), RESOLV_CONF)
             }
             rootfs.deleteRecursively()
             if (!staging.renameTo(rootfs)) throw IOException("根文件系统落盘失败")
+            stagedArchive.delete()
         }
         stamp.writeText(stampText)
     }
@@ -213,19 +217,6 @@ class ShellUserService : IShellService.Stub() {
     private fun writeText(target: File, text: String) {
         target.parentFile?.mkdirs()
         target.writeText(text)
-    }
-
-    private fun sha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                digest.update(buffer, 0, count)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     /** 只接受部署目录内部的路径（canonical 之后判断，符号链接绕不过去）。 */

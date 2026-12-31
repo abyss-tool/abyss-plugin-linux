@@ -3,10 +3,10 @@ package com.abyss.plugin.linux.runtime
 import android.content.Context
 import com.abyss.plugin.linux.asset.BundledAssets
 import com.abyss.plugin.linux.asset.TarExtractor
+import com.abyss.plugin.linux.asset.VerifiedPayload
 import com.abyss.plugin.linux.domain.proot.ProotDomain
 import java.io.File
-import java.security.DigestInputStream
-import java.security.MessageDigest
+import java.io.FileInputStream
 
 /** 应用私有目录内的运行时布局（filesDir 下）。 */
 internal class RuntimePaths(private val base: File) {
@@ -57,7 +57,8 @@ internal class PayloadInstaller(private val context: Context, private val paths:
                 return Install.Failed("E_ASSET_FORMAT", "引擎落盘失败")
             }
             if (!paths.engine.setExecutable(true, false)) {
-                return Install.Failed("E_MOUNT_DENIED", "引擎所在存储不允许执行（noexec 挂载）")
+                // chmod 失败只说明存储权限异常；execve 被系统拦截（W^X / SELinux）由随后的沙箱自检如实报告。
+                return Install.Failed("E_MOUNT_DENIED", "引擎文件无法标记为可执行（存储权限异常）")
             }
             File(paths.engine.parentFile, ".installed").writeText(BundledAssets.ENGINE_VERSION)
             Install.Ready
@@ -66,31 +67,32 @@ internal class PayloadInstaller(private val context: Context, private val paths:
         }
     }
 
+    /**
+     * 根文件系统安装：**先校验、后解包**。资产流先完整落到暂存文件并同步算整包 SHA-256
+     * （[VerifiedPayload.stage]），命中钉死摘要后才从暂存文件解包 —— 未命中时解包根本不会开始。
+     *
+     * 此前是「边解包边算摘要」，解包后再对同一条资产流读尽补算：`TarExtractor` 已在 finally
+     * 关闭级联流，Android 的 `AssetInputStream` 关闭后再 read 必抛 IOException，整包校验被
+     * 吞成「根文件系统解包失败」—— 真机首装必败而 JVM 单测全绿（ByteArrayInputStream 的
+     * close 是空操作）。回归测试见 `asset/.../VerifiedPayloadTest`。
+     */
     fun ensureRootfs(repositories: String): Install {
         if (paths.rootfsInstalled) return Install.Ready
         val staging = File(paths.rootfs.parentFile, "rootfs.new-${System.currentTimeMillis()}")
+        val stagedArchive = File(paths.cache, "rootfs-download.tar.gz")
         try {
             paths.rootfs.parentFile?.mkdirs()
             staging.deleteRecursively()
             if (!staging.mkdirs()) return Install.Failed("E_ASSET_FORMAT", "无法创建根文件系统暂存目录")
             val name = BundledAssets.resolveRootfsFileName(context.assets.list("rootfs").orEmpty().toList())
                 ?: return Install.Failed("E_ASSET_INDEX_BAD", "APK 内找不到根文件系统资产")
-            val digest = MessageDigest.getInstance("SHA-256")
-            context.assets.open("rootfs/$name").use { input ->
-                val metered = DigestInputStream(input, digest)
-                TarExtractor.extractGzip(metered, staging)
-                // GZIPInputStream 会预读缓冲：解包结束时 gzip 尾部字节可能还没流经
-                // DigestInputStream，直接取 digest 会少算 —— 把流读尽再取值
-                // （AssetInputStream 短读由 read 循环天然补齐）。
-                val drain = ByteArray(64 * 1024)
-                while (metered.read(drain) >= 0) {
-                    // 压缩包内若还有未消费字节（如多余 trailer），一并计入摘要。
-                }
+            val verified = context.assets.open("rootfs/$name").use { input ->
+                VerifiedPayload.stage(input, stagedArchive, BundledAssets.ROOTFS_SHA256)
             }
-            val actual = digest.digest().joinToString("") { "%02x".format(it) }
-            if (actual != BundledAssets.ROOTFS_SHA256) {
-                return Install.Failed("E_ASSET_WHOLE_HASH", "根文件系统整包哈希不符：$actual")
+            if (!verified) {
+                return Install.Failed("E_ASSET_WHOLE_HASH", "根文件系统整包哈希不符，已拒绝安装（APK 可能已损坏，请重装插件）")
             }
+            FileInputStream(stagedArchive).use { archive -> TarExtractor.extractGzip(archive, staging) }
             writeText(File(staging, "etc/apk/repositories"), repositories)
             if (!File(staging, "etc/resolv.conf").exists()) {
                 writeText(File(staging, "etc/resolv.conf"), RESOLV_CONF)
@@ -107,6 +109,7 @@ internal class PayloadInstaller(private val context: Context, private val paths:
             return Install.Failed("E_ASSET_FORMAT", "根文件系统解包失败：${e.message ?: e.javaClass.simpleName}")
         } finally {
             staging.deleteRecursively()
+            stagedArchive.delete()
         }
     }
 
@@ -116,18 +119,7 @@ internal class PayloadInstaller(private val context: Context, private val paths:
     }
 
     /** 已安装引擎的 sha256；交给 Shell 宿主在部署后复核。 */
-    fun engineSha256(): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        paths.engine.inputStream().use { input ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                digest.update(buffer, 0, count)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
-    }
+    fun engineSha256(): String = VerifiedPayload.sha256Hex(paths.engine)
 
     private fun writeText(target: File, text: String) {
         target.parentFile?.mkdirs() ?: return
