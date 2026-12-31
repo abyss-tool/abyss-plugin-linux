@@ -303,5 +303,16 @@ class TerminalEmulatorTest {
         assertEquals("\u0003", TerminalInput.ctrl('c'))
         assertEquals("\u0004", TerminalInput.ctrl('D'))
         assertEquals("\u001a", TerminalInput.ctrl('z'))
+        assertEquals("\u0000", TerminalInput.ctrl('@'))
+        assertEquals("\u001f", TerminalInput.ctrl('_'))
+        assertEquals("\u007f", TerminalInput.ctrl('?'))
+    }
+
+    @Test
+    fun `Ctrl 锁存后误触数字 空白或中文不再抛异常`() {
+        // 此前 require 抛 IllegalArgumentException，输入回调在 Ctrl 锁存 + 数字键时直接崩溃
+        assertNull(TerminalInput.ctrl('1'))
+        assertNull(TerminalInput.ctrl(' '))
+        assertNull(TerminalInput.ctrl('中'))
     }
 }

@@ -26,7 +26,6 @@ import com.abyss.plugin.linux.shizuku.IShellService
 import com.abyss.plugin.linux.shizuku.ShellUserService
 import com.abyss.plugin.linux.shizuku.ShizukuBridge
 import java.io.File
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -266,11 +265,16 @@ internal class RuntimeKernel private constructor(private val app: Application) {
         )
     }
 
+    /**
+     * @param keepWorkspaceOnClose 会话关闭后是否保留工作区目录。面板自用会话恒为 true —— 工作区里是
+     *   用户导入的文件与编辑的脚本，不随界面关闭 / 旋转而消失；消费方会话沿用 [keepWorkspace] 设置。
+     */
     fun openSession(
         spec: SessionSpec,
         driverPackage: String,
         driverSigner: String,
         sessionId: String,
+        keepWorkspaceOnClose: Boolean = false,
     ): LinuxSessionImpl {
         // v3 契约族：经能力协商器裁决（域未实现 / 特性未提供 / 宿主 API 不足均给出带码人话），
         // 取代原先散落的两段硬编码判断；QEMU 沿用 v1 时代的错误码，消费方按码路由不受影响。
@@ -313,21 +317,28 @@ internal class RuntimeKernel private constructor(private val app: Application) {
             caller = { identities.current() },
             onClosed = {
                 sessions.remove(sessionId)
-                if (!keepWorkspace) host.releaseWorkspace(sessionId)
+                if (!keepWorkspace && !keepWorkspaceOnClose) host.releaseWorkspace(sessionId)
             },
         )
         sessions[sessionId] = session
         return session
     }
 
-    /** 面板自带终端用：以插件自己为 driver，每次打开一个新会话。 */
+    /**
+     * 面板自带终端 / 软件包 / 文件页共用的一条本地会话（以插件自己为 driver）。
+     *
+     * 会话 id 固定为 [LOCAL_SESSION_ID]：同一进程内重复打开直接复用既有会话，工作区目录
+     * 也随之稳定（`work/<id>`），用户导入的文件在面板关闭、旋转、重开后仍在原处。
+     * 此前每次都 `local-<随机串>`，再叠加「会话关闭即删工作区」，等于每次退出面板都清空文件。
+     */
     fun openLocalSession(): LinuxSessionImpl {
         val driver = identities.ownDriver()
         return openSession(
             spec = SessionSpec(requestedFeatures = SUPPORTED_FEATURES),
             driverPackage = driver.first,
             driverSigner = driver.second,
-            sessionId = "local-" + UUID.randomUUID().toString().substring(0, 8),
+            sessionId = LOCAL_SESSION_ID,
+            keepWorkspaceOnClose = true,
         )
     }
 
@@ -338,6 +349,9 @@ internal class RuntimeKernel private constructor(private val app: Application) {
 
     companion object {
         const val HOST_API = HostContractActions.RUNTIME_HOST_API
+
+        /** 面板自用本地会话的固定 id（工作区 `work/<id>` 随之稳定，跨面板重开保留）。 */
+        const val LOCAL_SESSION_ID = "local-panel"
         const val PROBE_TIMEOUT_SEC = 20
         const val PROOT_COLD_START_MS = 8000
 

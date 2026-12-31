@@ -14,11 +14,22 @@ object TerminalInput {
     const val TAB: String = "\t"
     const val BACKSPACE: String = "\u007f"
 
-    /** Ctrl 组合键：Ctrl-C → 0x03，Ctrl-D → 0x04 …… */
-    fun ctrl(letter: Char): String {
+    /** Ctrl-L（form feed）：让 shell 重绘屏幕，用于「清屏」。 */
+    const val CTRL_L: String = "\u000c"
+
+    /**
+     * Ctrl 组合键：字母 → 0x01..0x1A（Ctrl-C → 0x03、Ctrl-D → 0x04 …）；`@ [ \ ] ^ _` →
+     * 0x00..0x1F；`?` → DEL。数字 / 空白 / 非 ASCII 字符没有 Ctrl 形态，返回 null ——
+     * 调用方按普通字符处理。此前对不支持的字符直接 require 抛异常，Ctrl 锁存后误触数字键
+     * 会让输入回调崩溃。
+     */
+    fun ctrl(letter: Char): String? {
         val upper = letter.uppercaseChar()
-        require(upper in '@'..'_') { "Ctrl 组合键只支持字母 → $letter" }
-        return (upper.code and 0x1F).toChar().toString()
+        return when {
+            upper in '@'..'_' -> (upper.code and 0x1F).toChar().toString()
+            upper == '?' -> "\u007f"
+            else -> null
+        }
     }
 
     fun arrow(emulator: TerminalEmulator, direction: Char): String {

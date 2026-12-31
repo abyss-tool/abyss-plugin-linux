@@ -9,14 +9,17 @@
     <application
         android:label="Linux 运行环境">
 
-        <!-- 面板入口：状态 / 终端 / 软件包 / 文件 / 关于（Material 3）。
+        <!-- 面板入口：终端 / 软件包 / 文件 / 设置（Material 3）。
              HOST_API v3 扩展点：宿主经 ACTION_EXTENSION_OPEN + extensionId extra 直接打开
              某个面板（扩展声明见 plugin.json.extensions[]）；singleTop 保证面板已在前台时
-             经 onNewIntent 切换页签而不是叠一个新实例。 -->
+             经 onNewIntent 切换页签而不是叠一个新实例。
+             configChanges：旋转 / 折叠屏 / 键盘弹出不再重建 Activity —— 重建会断开终端 PTY，
+             正在运行的 vim / top / apk add 全部中断；Compose 经 LocalConfiguration 自行适配。 -->
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenHeight|screenWidth|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
             android:theme="@android:style/Theme.Material.NoActionBar"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
