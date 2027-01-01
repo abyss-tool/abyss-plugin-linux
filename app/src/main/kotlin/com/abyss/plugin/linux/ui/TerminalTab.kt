@@ -111,14 +111,14 @@ internal fun TerminalTab(controller: DashboardController, onOpenSettings: () -> 
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(
                         onSend = {
-                            controller.sendInput(command + "\n")
+                            controller.sendText(command + "\n")
                             command = ""
                         },
                     ),
                 )
                 Button(
                     onClick = {
-                        controller.sendInput(command + "\n")
+                        controller.sendText(command + "\n")
                         command = ""
                     },
                     enabled = controller.terminalReady,

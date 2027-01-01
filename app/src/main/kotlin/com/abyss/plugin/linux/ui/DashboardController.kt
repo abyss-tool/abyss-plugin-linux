@@ -1,5 +1,7 @@
 package com.abyss.plugin.linux.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.os.Handler
@@ -44,7 +46,7 @@ internal class DashboardController(
     private val kernel: RuntimeKernel,
     private val context: Context,
     private val onUpdate: () -> Unit,
-) {
+) : TerminalViewHost {
 
     @Volatile
     var info: RuntimeInfo = kernel.snapshot()
@@ -99,6 +101,11 @@ internal class DashboardController(
     private var splashCols = 0
     private var splashRows = 0
     private val notifyScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    init {
+        // 程序对终端的查询（光标位置 / 设备属性 / 窗口尺寸）由模拟器给出应答，这里写回 PTY
+        terminal.onResponse = { text -> write(text.toByteArray(Charsets.UTF_8)) }
+    }
     private val notifyRunnable = Runnable {
         notifyScheduled.set(false)
         onUpdate()
@@ -109,8 +116,18 @@ internal class DashboardController(
     /** 终端网格（写入：读线程；读取：界面线程 —— 两边都以 [terminal] 为锁）。 */
     val terminal = TerminalEmulator(TERMINAL_COLS, TERMINAL_ROWS)
 
-    /** 网格内容代数：每批新输出 / 清屏 / 缩放 +1，绘制层据此决定是否重绘。 */
+    /**
+     * 网格内容代数：每批新输出 / 清屏 / 缩放 +1。递增按帧合并 —— 输出再快，主线程每个
+     * 消息循环最多处理一次，终端视图随之最多重绘一次（此前每读到一块字节就重绘一遍）。
+     */
     val terminalRevision = mutableLongStateOf(0L)
+    private val terminalListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+    private val framePosted = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val frameRunnable = Runnable {
+        framePosted.set(false)
+        terminalRevision.longValue += 1L
+        terminalListeners.forEach { it() }
+    }
 
     @Volatile
     var terminalReady: Boolean = false
@@ -128,7 +145,7 @@ internal class DashboardController(
 
     /** 启动动画正在播放：终端输出先暂存，动画落幕后按原顺序放出。 */
     @Volatile
-    var splashPlaying: Boolean = false
+    override var splashPlaying: Boolean = false
         private set
 
     @Volatile
@@ -137,6 +154,28 @@ internal class DashboardController(
 
     fun clearMessage() {
         message = ""
+    }
+
+    // ── TerminalViewHost（原生终端视图的宿主）────────────────────────
+
+    override val emulator: TerminalEmulator get() = terminal
+
+    override fun addTerminalListener(listener: () -> Unit) {
+        terminalListeners += listener
+    }
+
+    override fun removeTerminalListener(listener: () -> Unit) {
+        terminalListeners -= listener
+    }
+
+    override fun onFontScale(factor: Float) {
+        setFontSize(fontSizeSp * factor)
+    }
+
+    override fun onLineCopied(text: String) {
+        val manager = context.getSystemService(ClipboardManager::class.java) ?: return
+        manager.setPrimaryClip(ClipData.newPlainText("terminal", text))
+        postMessage("已复制本行")
     }
 
     /** 界面层主动发一条一次性提示（经面板 snackbar 显示）。 */
@@ -228,7 +267,7 @@ internal class DashboardController(
     }
 
     /** 立即结束启动动画（点按终端 / 按键 / 清屏时触发）；没在播放时什么也不做。 */
-    fun skipSplash() {
+    override fun skipSplash() {
         synchronized(splashLock) { if (!splashHolding) return }
         finishSplash(terminalGeneration)
     }
@@ -507,11 +546,10 @@ internal class DashboardController(
         if (generation != terminalGeneration) return
         synchronized(terminal) { terminal.feed(text) }
         bumpTerminal()
-        scheduleNotify()
     }
 
     private fun bumpTerminal() {
-        terminalRevision.longValue += 1L
+        if (framePosted.compareAndSet(false, true)) main.post(frameRunnable)
     }
 
     private fun scheduleNotify() {
@@ -519,7 +557,7 @@ internal class DashboardController(
     }
 
     /** 界面算出实际行列数后同步 PTY 窗口尺寸。 */
-    fun resizeTerminal(cols: Int, rows: Int) {
+    override fun resizeTerminal(cols: Int, rows: Int) {
         if (cols < 2 || rows < 2) return
         synchronized(terminal) {
             if (terminal.cols == cols && terminal.rows == rows) return
@@ -533,7 +571,7 @@ internal class DashboardController(
     }
 
     /** 软键盘 / 附加按键输入：直接写入 PTY（交互模式）或整行执行（降级模式）。 */
-    fun sendInput(text: String) {
+    override fun sendText(text: String) {
         if (text.isEmpty()) return
         if (splashPlaying) skipSplash()
         if (terminalPiped) {
@@ -544,7 +582,7 @@ internal class DashboardController(
     }
 
     /** 附加按键：以转义序列形式发送（交互模式）；降级模式下只处理回车 / Ctrl-C。 */
-    fun sendKey(sequence: String) {
+    override fun sendKey(sequence: String) {
         if (splashPlaying) skipSplash()
         if (terminalPiped) {
             if (sequence == TerminalInput.ENTER) execPiped("")
@@ -553,7 +591,7 @@ internal class DashboardController(
         write(sequence.toByteArray(Charsets.UTF_8))
     }
 
-    fun paste(text: String) {
+    override fun paste(text: String) {
         val clean = text.trimEnd('\n')
         if (clean.isEmpty()) return
         if (splashPlaying) skipSplash()
