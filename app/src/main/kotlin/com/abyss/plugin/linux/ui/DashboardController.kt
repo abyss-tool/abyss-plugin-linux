@@ -599,7 +599,7 @@ internal class DashboardController(
                         if (chunk == null) return
                         // exec 的输出不经过 PTY 行规程，程序写出的是裸换行：终端里只下移不回行首，
                         // 会逐行右移成阶梯 —— 这里补成回车换行。
-                        val text = utf8.push(chunk, chunk.size).replace("\r\n", "\n").replace('\n', "\r\n")
+                        val text = utf8.push(chunk, chunk.size).replace("\r\n", "\n").replace("\n", "\r\n")
                         emit(text, terminalGeneration)
                     }
 
