@@ -17,7 +17,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -40,8 +39,9 @@ internal fun TerminalScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val foreground = MaterialTheme.colorScheme.onSurface.toArgb()
-    val background = MaterialTheme.colorScheme.surface.toArgb()
+    // 终端固定为深色底：ANSI 的亮黄 / 亮青 / 白色在浅色主题的浅底上没法读，启动动画的配色也按深底设计
+    val foreground = TERMINAL_FOREGROUND
+    val background = TERMINAL_BACKGROUND
     val view = remember { TerminalView(context) }
     var ctrlLatched by remember { mutableStateOf(false) }
     var altLatched by remember { mutableStateOf(false) }
@@ -88,6 +88,10 @@ internal fun TerminalScreen(
         },
     )
 }
+
+/** 终端配色：深渊蓝黑底 + 柔白前景（不跟随浅色主题，见 [TerminalScreen] 内说明）。 */
+internal const val TERMINAL_FOREGROUND: Int = 0xFFE6EDF3.toInt()
+internal const val TERMINAL_BACKGROUND: Int = 0xFF0B0F19.toInt()
 
 /** 一行的可读文本（跳过宽字符的续格；行尾空白裁掉）。 */
 internal fun TerminalEmulator.Line.plainText(): String {
