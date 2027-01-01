@@ -197,7 +197,7 @@ internal fun Dashboard(controller: DashboardController, frame: Int, initialTab: 
         androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             when (tab.intValue) {
                 DashTab.TERMINAL.index -> TerminalTab(controller, onOpenSettings = { tab.intValue = DashTab.SETTINGS.index })
-                DashTab.PACKAGES.index -> PackagesTab(controller)
+                DashTab.PACKAGES.index -> PackagesTab(controller, onOpenTerminal = { tab.intValue = DashTab.TERMINAL.index })
                 DashTab.FILES.index -> FilesTab(controller)
                 else -> SettingsTab(
                     controller,
@@ -406,7 +406,10 @@ private fun StorageRow(controller: DashboardController) {
         ListItem(
             headlineContent = { Text("存储占用") },
             supportingContent = {
-                Text("系统 ${formatBytes(controller.storage.rootfsBytes)}（含已安装软件包）· 工作区 ${formatBytes(controller.storage.workspaceBytes)}")
+                Column {
+                    Text("系统 ${formatBytes(controller.storage.rootfsBytes)}（含已安装软件包）· 工作区 ${formatBytes(controller.storage.workspaceBytes)}")
+                    if (!controller.packageBusy) TextButton(onClick = { controller.cleanApkCache() }) { Text("清理软件包下载缓存") }
+                }
             },
             trailingContent = {
                 IconButton(onClick = { controller.refreshAll() }, enabled = !controller.busy) {

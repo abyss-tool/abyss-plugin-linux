@@ -829,6 +829,144 @@ internal class DashboardController(
         }
     }
 
+    // ── 套件与一键部署（软件包页第三栏）──────────────────────────────────
+
+    /** 已完整安装（套件里每个包都在）的套件 id。 */
+    @Volatile
+    var installedSuiteIds: Set<String> = emptySet()
+        private set
+
+    /** 已部署的方案 id → 版本号；没部署的不在表里。 */
+    @Volatile
+    var deployedVersions: Map<String, String> = emptyMap()
+        private set
+
+    /**
+     * 静默刷新套件 / 部署状态（不占用日志区、不置忙）。一次 `apk info -e` 查全部套件的包，
+     * 再逐个运行方案的版本检查；任一步出错都按「未知 = 未安装」处理，不弹错误。
+     */
+    fun refreshCatalog() {
+        if (executor.isShutdown) return
+        executor.execute {
+            runCatching {
+                val probe = execLocal(listOf("/bin/sh", "-c", SuiteCatalog.checkScript()), timeoutSec = PKG_TIMEOUT_SEC)
+                installedSuiteIds = SuiteCatalog.installedSuiteIds(probe.output)
+                val versions = mutableMapOf<String, String>()
+                for (recipe in DeployCatalog.recipes) {
+                    val check = execLocal(listOf("/bin/sh", "-c", recipe.checkScript), timeoutSec = PKG_TIMEOUT_SEC)
+                    val version = check.output.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }
+                    if (check.exitCode == 0 && version != null) versions[recipe.id] = version
+                }
+                deployedVersions = versions
+            }
+            notifyChanged()
+        }
+    }
+
+    fun installSuite(suite: AppSuite) = launchPackage("安装${suite.name}") {
+        val result = execLocal(
+            listOf("apk", "add", "--no-progress") + suite.packages,
+            timeoutSec = PKG_INSTALL_TIMEOUT_SEC,
+            onChunk = { text, _ -> appendPackageLog(text) },
+        )
+        packageLog = if (result.exitCode == 0) {
+            if (packageLog.isBlank()) "已安装${suite.name}" else packageLog
+        } else {
+            "安装${suite.name}失败（退出码 ${result.exitCode}）：${(result.error + result.output).trim().takeLast(MAX_LOG_CHARS)}"
+        }
+        installedPackages = listInstalled()
+        refreshStorage()
+        refreshCatalog()
+    }
+
+    /** 卸载套件只移除套件里点名的包；被其它软件依赖的包 apk 会自动保留。 */
+    fun uninstallSuite(suite: AppSuite) = launchPackage("卸载${suite.name}") {
+        val result = execLocal(
+            listOf("apk", "del", "--no-progress") + suite.packages,
+            timeoutSec = PKG_INSTALL_TIMEOUT_SEC,
+            onChunk = { text, _ -> appendPackageLog(text) },
+        )
+        packageLog = if (result.exitCode == 0) {
+            "已卸载${suite.name}"
+        } else {
+            "卸载${suite.name}失败（退出码 ${result.exitCode}）：${(result.error + result.output).trim().takeLast(MAX_LOG_CHARS)}"
+        }
+        installedPackages = listInstalled()
+        refreshStorage()
+        refreshCatalog()
+    }
+
+    /** 按方案逐步部署：任一步非 0 退出即停止，并指明是第几步、哪一步失败。 */
+    fun deploy(recipe: DeployRecipe) = launchPackage("部署${recipe.name}") {
+        for ((index, step) in recipe.steps.withIndex()) {
+            packageAction = "部署${recipe.name} · ${step.label}"
+            notifyChanged()
+            val result = execLocal(
+                listOf("/bin/sh", "-c", step.script),
+                timeoutSec = DEPLOY_TIMEOUT_SEC,
+                onChunk = { text, _ -> appendPackageLog(text) },
+            )
+            if (result.exitCode != 0) {
+                packageLog = "第 ${index + 1} 步「${step.label}」失败（退出码 ${result.exitCode}）：" +
+                    (result.error + result.output).trim().takeLast(MAX_LOG_CHARS)
+                refreshCatalog()
+                return@launchPackage
+            }
+        }
+        packageLog = (packageLog.trimEnd() + "\n部署完成：${recipe.name}").takeLast(MAX_LOG_CHARS)
+        installedPackages = listInstalled()
+        refreshStorage()
+        refreshCatalog()
+    }
+
+    fun undeploy(recipe: DeployRecipe) = launchPackage("卸载${recipe.name}") {
+        val result = execLocal(
+            listOf("/bin/sh", "-c", recipe.uninstallScript),
+            timeoutSec = PKG_INSTALL_TIMEOUT_SEC,
+            onChunk = { text, _ -> appendPackageLog(text) },
+        )
+        if (result.exitCode != 0) {
+            packageLog = "卸载${recipe.name}失败（退出码 ${result.exitCode}）：${(result.error + result.output).trim().takeLast(MAX_LOG_CHARS)}"
+        }
+        refreshStorage()
+        refreshCatalog()
+    }
+
+    /** 在容器里跑一段脚本并把输出流进日志区（清理缓存 / 切换 npm 源等小动作）。 */
+    fun runScript(action: String, script: String, doneText: String) = launchPackage(action) {
+        val result = execLocal(
+            listOf("/bin/sh", "-c", script),
+            timeoutSec = PKG_INSTALL_TIMEOUT_SEC,
+            onChunk = { text, _ -> appendPackageLog(text) },
+        )
+        packageLog = if (result.exitCode == 0) {
+            if (packageLog.isBlank()) doneText else packageLog
+        } else {
+            "${action}失败（退出码 ${result.exitCode}）：${(result.error + result.output).trim().takeLast(MAX_LOG_CHARS)}"
+        }
+        if (result.exitCode == 0) refreshStorage()
+    }
+
+    fun cleanApkCache() = runScript("清理下载缓存", SuiteCatalog.cacheCleanScript, "没有可清理的下载缓存")
+
+    /** 切换 npm 源（国内镜像 / 官方源）；没装 npm 时脚本会给出提示。 */
+    fun setNpmRegistry(mirror: Boolean) = runScript(
+        "切换 npm 源",
+        DeployCatalog.npmRegistryScript(mirror),
+        if (mirror) "npm 源已切换为国内镜像" else "npm 源已切换为官方源",
+    )
+
+    /**
+     * 在终端里启动已部署的程序：终端就绪时发送启动命令并返回 true；终端没连上（未打开 /
+     * 连接失败）时返回 false，由界面提示用户先去终端页处理。
+     */
+    fun launchInTerminal(command: String): Boolean {
+        if (!terminalReady) return false
+        postMessage("已在终端发送：$command")
+        sendText("$command\n")
+        return true
+    }
+
     // ── 文件面板（FILE_SYSTEM · 工作区文件浏览与导入导出）─────────────────
 
     class FileEntry(val name: String, val isDirectory: Boolean, val sizeBytes: Long)
@@ -1094,6 +1232,9 @@ internal class DashboardController(
         const val READ_CHUNK_BYTES = 4096
         const val PKG_TIMEOUT_SEC = 60
         const val PKG_INSTALL_TIMEOUT_SEC = 600
+
+        /** 部署步骤（下载 + 解压 + npm 安装）的上限，取运行时允许的最大 exec 超时。 */
+        const val DEPLOY_TIMEOUT_SEC = 1800
         const val FILE_TIMEOUT_SEC = 60
         const val MAX_PACKAGE_ROWS = 80
         const val MAX_LOG_CHARS = 2000

@@ -49,13 +49,16 @@ import com.abyss.plugin.linux.asset.BundledAssets
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PackagesTab(controller: DashboardController) {
+internal fun PackagesTab(controller: DashboardController, onOpenTerminal: () -> Unit) {
     LaunchedEffect(Unit) {
         if (!controller.packageBusy && controller.installedPackages.isEmpty()) controller.refreshInstalledPackages()
+        controller.refreshCatalog()
     }
     var query by remember { mutableStateOf("") }
     var mode by remember { mutableIntStateOf(0) }
     var uninstallTarget by remember { mutableStateOf<DashboardController.PackageRow?>(null) }
+    var uninstallSuite by remember { mutableStateOf<AppSuite?>(null) }
+    var undeployTarget by remember { mutableStateOf<DeployRecipe?>(null) }
 
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -96,13 +99,18 @@ internal fun PackagesTab(controller: DashboardController) {
             SegmentedButton(
                 selected = mode == 0,
                 onClick = { mode = 0 },
-                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
             ) { Text("已安装 ${controller.installedPackages.size}") }
             SegmentedButton(
                 selected = mode == 1,
                 onClick = { mode = 1 },
-                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
             ) { Text("搜索结果 ${controller.packageResults.size}") }
+            SegmentedButton(
+                selected = mode == 2,
+                onClick = { mode = 2 },
+                shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
+            ) { Text("套件") }
         }
         if (controller.packageBusy) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -115,6 +123,9 @@ internal fun PackagesTab(controller: DashboardController) {
         }
 
         val rows = if (mode == 0) controller.installedPackages else controller.packageResults
+        if (mode == 2) {
+            CatalogList(controller, onOpenTerminal, onUninstallSuite = { uninstallSuite = it }, onUndeploy = { undeployTarget = it })
+        } else {
         LazyColumn(modifier = Modifier.weight(1f)) {
             items(rows, key = { "$mode:${it.name}" }) { row ->
                 ListItem(
@@ -157,6 +168,7 @@ internal fun PackagesTab(controller: DashboardController) {
                 }
             }
         }
+        }
         if (controller.packageLog.isNotBlank()) {
             HorizontalDivider()
             // 显示日志尾部：apk 的结论 / 报错在最后几行，此前固定显示开头会把结论截掉
@@ -189,6 +201,132 @@ internal fun PackagesTab(controller: DashboardController) {
             dismissButton = { TextButton(onClick = { uninstallTarget = null }) { Text("取消") } },
         )
     }
+
+    uninstallSuite?.let { suite ->
+        AlertDialog(
+            onDismissRequest = { uninstallSuite = null },
+            title = { Text("卸载${suite.name}？") },
+            text = { Text("会移除 ${suite.packages.joinToString("、")}；被其它软件依赖的包会保留。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        controller.uninstallSuite(suite)
+                        uninstallSuite = null
+                    },
+                ) { Text("卸载") }
+            },
+            dismissButton = { TextButton(onClick = { uninstallSuite = null }) { Text("取消") } },
+        )
+    }
+
+    undeployTarget?.let { recipe ->
+        AlertDialog(
+            onDismissRequest = { undeployTarget = null },
+            title = { Text("卸载${recipe.name}？") },
+            text = { Text("只移除程序本体；你的配置、登录信息与会话记录会保留。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        controller.undeploy(recipe)
+                        undeployTarget = null
+                    },
+                ) { Text("卸载") }
+            },
+            dismissButton = { TextButton(onClick = { undeployTarget = null }) { Text("取消") } },
+        )
+    }
+}
+
+/** 「套件」栏：一键部署的 AI 编程助手 + 常用软件套件 + npm 源切换。 */
+@Composable
+private fun CatalogList(
+    controller: DashboardController,
+    onOpenTerminal: () -> Unit,
+    onUninstallSuite: (AppSuite) -> Unit,
+    onUndeploy: (DeployRecipe) -> Unit,
+) {
+    LazyColumn(modifier = Modifier.weight(1f)) {
+        item { SectionHeader("一键部署") }
+        items(DeployCatalog.recipes, key = { "deploy:${it.id}" }) { recipe ->
+            val version = controller.deployedVersions[recipe.id]
+            ListItem(
+                headlineContent = { Text(recipe.name) },
+                supportingContent = {
+                    Column {
+                        Text(recipe.summary, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = if (version != null) "已部署 · $version" else "下载${recipe.size}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (version != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (version != null) Text("用法：${recipe.usage}", style = MaterialTheme.typography.bodySmall)
+                    }
+                },
+                trailingContent = {
+                    Column(horizontalAlignment = Alignment.End) {
+                        if (version != null) {
+                            Button(onClick = {
+                                if (controller.launchInTerminal(recipe.launchCommand)) onOpenTerminal()
+                                else controller.postMessage("终端还没连接上：请先切到「终端」页等它就绪，再回来点启动")
+                            }, enabled = !controller.packageBusy) { Text("终端启动") }
+                            TextButton(onClick = { onUndeploy(recipe) }, enabled = !controller.packageBusy) { Text("卸载") }
+                        } else {
+                            Button(onClick = { controller.deploy(recipe) }, enabled = !controller.packageBusy) { Text("部署") }
+                        }
+                    }
+                },
+            )
+            HorizontalDivider()
+        }
+        item {
+            SectionHeader("常用套件")
+            Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { controller.setNpmRegistry(mirror = true) }, enabled = !controller.packageBusy) {
+                    Text("npm 换国内源")
+                }
+                OutlinedButton(onClick = { controller.setNpmRegistry(mirror = false) }, enabled = !controller.packageBusy) {
+                    Text("npm 恢复官方源")
+                }
+            }
+        }
+        items(SuiteCatalog.suites, key = { "suite:${it.id}" }) { suite ->
+            val installed = suite.id in controller.installedSuiteIds
+            ListItem(
+                headlineContent = { Text(suite.name) },
+                supportingContent = {
+                    Column {
+                        Text(suite.summary, style = MaterialTheme.typography.bodySmall)
+                        Text("下载${suite.size}", style = MaterialTheme.typography.labelMedium)
+                    }
+                },
+                trailingContent = {
+                    if (installed) {
+                        TextButton(onClick = { onUninstallSuite(suite) }, enabled = !controller.packageBusy) { Text("卸载") }
+                    } else {
+                        Button(onClick = { controller.installSuite(suite) }, enabled = !controller.packageBusy) { Text("安装") }
+                    }
+                },
+            )
+            HorizontalDivider()
+        }
+        item {
+            Text(
+                text = "网络不稳定时，可先把安装包导入工作区（文件页），再点部署：OpenCode 用 opencode-linux-arm64-musl-版本.tgz，DeepSeek Harness 用 node-v24.24.0-linux-arm64-musl.tar.xz。",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
+    )
 }
 
 /** 日志区默认展示的末尾行数。 */
