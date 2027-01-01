@@ -1,6 +1,7 @@
 package com.abyss.plugin.linux.session
 
-import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.asin
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -46,7 +47,7 @@ object TerminalSplash {
         val width: Int = (cols - 2).let { if (it % 2 == 0) it - 1 else it }.coerceIn(7, 35)
 
         /** 龙卷高度：底部留一行给随后的输出。 */
-        val height: Int = (rows - 3).coerceIn(4, 13)
+        val height: Int = (rows - 3).coerceIn(6, 16)
 
         /** 动画区总行数（字幕 + 龙卷）。 */
         val blockRows: Int get() = height + 1
@@ -149,6 +150,9 @@ object TerminalSplash {
     private fun showCursor(): String = ESC + "[?25h"
 
     /** 字幕：龙卷阶段显示进度条；收束阶段显示「接入」。 */
+    /** 明暗梯度字符：从空到最亮。 */
+    private const val RAMP = " .:-=+*#%@"
+
     private const val CAPTION_SPIN = "正在唤醒深渊"
     private const val CAPTION_JOIN = "深渊接入中"
 
@@ -171,7 +175,9 @@ object TerminalSplash {
     }
 
     /**
-     * 龙卷的一行：漏斗轮廓上宽下窄，粒子沿螺旋分布；越靠下转得越快、粒子越细、颜色越深。
+     * 龙卷的一行：把漏斗表面铺满。格子的明暗由它在涡面上的位置决定 —— 正对观察者的
+     * 一侧亮、两侧轮廓暗（立体感），几条亮带随帧沿涡面转动（旋转感），越往下越暗
+     * （坠入深渊）。明暗映射到「 .:-=+*#%@」梯度字符，画面是实心的而不是几个零散符号。
      * [collapse] 大于 0 时漏斗向中轴坍缩并整体提亮，最后一帧收成一道横贯的闪光。
      */
     private fun vortexRow(layout: Layout, row: Int, k: Int, collapse: Float): String {
@@ -182,86 +188,78 @@ object TerminalSplash {
         val last = collapse >= 1f
         if (last) return if (row == h / 2) bold(15, "=".repeat(w)) else ""
 
-        val profile = 1f + (center - 1f) * Math.pow(1.0 - t.toDouble(), 1.7).toFloat()
-        val half = (profile * (1f - collapse * 0.9f)).coerceAtLeast(0.6f)
+        val profile = 1f + (center - 1f) * Math.pow(1.0 - t.toDouble(), 1.25).toFloat()
+        val radius = (profile * (1f - collapse * 0.92f)).coerceAtLeast(0.5f)
         val cells = CharArray(w) { ' ' }
         val colors = IntArray(w)
         val dims = BooleanArray(w)
 
-        fun put(col: Int, ch: Char, color: Int, dim: Boolean) {
-            if (col < 0 || col >= w) return
-            // 前景粒子优先于背景粒子：同一格被前后粒子同时命中时保留更亮的那个
-            if (!dim && dims[col]) dims[col] = false
-            if (cells[col] == ' ' || (!dim && dims[col])) {
-                cells[col] = ch
-                colors[col] = color
-                dims[col] = dim
-            }
-        }
-
-        // 顶部云盖：一条随帧起伏的环带
+        // 顶部涡口：外圈是亮的环带，中心是黑的洞
         if (row == 0 && collapse == 0f) {
-            val cover = "~-~=-".toCharArray()
             for (col in 0 until w) {
-                val phase = ((col + k) % cover.size + cover.size) % cover.size
-                put(col, cover[phase], if (col % 3 == 0) 51 else 33, false)
+                val u = (col - center).toFloat() / center
+                val outer = abs(u)
+                when {
+                    outer > 0.86f -> {
+                        cells[col] = "~=-"[((col + k / 2) % 3 + 3) % 3]
+                        colors[col] = 51
+                    }
+                    outer in 0.42f..0.86f -> {
+                        val swirl = sin(outer * 9f + k * 0.5f + col * 0.2f)
+                        val index = (0.55f + 0.45f * swirl).coerceIn(0f, 1f)
+                        cells[col] = RAMP[(index * (RAMP.length - 1)).roundToInt()]
+                        colors[col] = 39
+                    }
+                    // 洞：留空（黑）
+                }
             }
+            return runs(cells, colors, dims)
         }
 
-        // 漏斗壁：左右各一格并随帧轻微摆动，每一帧都有稳定的轮廓；收束时提亮
-        val sway = sin(k * 0.35f + row * 0.6f) * (1f - t) * 1.2f
-        val left = (center - half + sway).roundToInt()
-        val right = (center + half + sway).roundToInt()
-        val wallColor = when {
-            collapse > 0f -> 15
-            t < 0.4f -> 51
-            t < 0.8f -> 33
-            else -> 99
-        }
-        val walls = if (half > 3f) '(' to ')' else '|' to '|'
-        put(left, walls.first, wallColor, false)
-        put(right, walls.second, wallColor, false)
-        // 内壁：再靠里一层的暗色轮廓，让漏斗看起来有厚度
-        if (half > 4f && collapse == 0f) {
-            put(left + 2, '/', 17, true)
-            put(right - 2, '\\', 17, true)
-        }
-
-        // 旋转粒子：沿行内圆周分布，朝向观察者的一半亮、背向的一半暗；越靠下转得越快
-        val count = (half * 1.1f).toInt().coerceAtLeast(2)
-        val spin = k * (0.42f + 1.9f * t)
-        for (p in 0 until count) {
-            val angle = spin + p * (2.0 * PI / count).toFloat() + row * 0.9f
-            val col = (center + half * cos(angle) * 0.86f).roundToInt()
-            val depth = sin(angle)
-            val front = depth > 0f
-            val ch = when {
-                front && half > center * 0.6f -> if (depth > 0.6f) '@' else 'O'
-                front && t < 0.55f -> 'o'
-                front -> if (depth > 0.5f) '*' else '+'
-                else -> '.'
+        for (col in 0 until w) {
+            val u = (col - center) / radius
+            if (abs(u) > 1f) continue
+            val theta = asin(u.coerceIn(-1f, 1f))
+            val facing = cos(theta) // 1 = 正对观察者，0 = 轮廓边缘
+            val swirl = sin(theta * 3f + row * 0.8f - k * 0.55f)
+            val band = sin(theta * 5f - row * 0.45f + k * 0.95f + 1.3f)
+            var level = 0.5f + 0.34f * swirl + 0.16f * band
+            level *= 0.25f + 0.75f * facing
+            level *= 1.18f - 0.6f * t
+            if (collapse > 0f) level = 0.55f + 0.45f * collapse
+            val index = (level.coerceIn(0f, 1f) * (RAMP.length - 1)).roundToInt()
+            if (index <= 0) continue
+            cells[col] = RAMP[index]
+            colors[col] = when {
+                collapse > 0f || index >= 8 -> 15
+                t < 0.3f -> 45
+                t < 0.6f -> 33
+                t < 0.85f -> 99
+                else -> 129
             }
-            val color = when {
-                collapse > 0f -> 15
-                !front -> 17
-                t < 0.3f -> 39
-                t < 0.7f -> 33
-                else -> 99
-            }
-            put(col, ch, color, dim = !front && collapse == 0f)
+            dims[col] = index <= 2
         }
 
         // 漏斗尖端的漩涡眼：随帧闪烁的亮点
-        if (row == h - 1) put(center, "@Oo*O"[k % 5], 15, false)
+        if (row == h - 1) {
+            cells[center] = "@O*o"[k % 4]
+            colors[center] = 15
+            dims[center] = false
+        }
 
-        // 被吸入的碎屑：沿漏斗从上往下坠
+        // 被吸入的碎屑：亮短线从涡口上方坠入
         if (collapse == 0f) {
             val debris = if (h >= 8) 4 else 2
             for (d in 0 until debris) {
-                val phase = (k * 0.09f + d * (1f / debris)) % 1f
-                if ((phase * (h - 1)).roundToInt() != row) continue
-                val angle = spin * 1.4f + d * 2.1f
-                put((center + half * cos(angle)).roundToInt(), if (d % 2 == 0) 'x' else '>', 213, false)
+                val phase = (k * 0.08f + d * (1f / debris)) % 1f
+                val debrisRow = (phase * (h - 1)).roundToInt()
+                if (debrisRow != row) continue
+                val angle = k * 0.9f + d * 2.1f
+                val col = (center + radius * 0.8f * cos(angle)).roundToInt()
+                if (col < 0 || col >= w) continue
+                cells[col] = if (d % 2 == 0) '|' else '/'
+                colors[col] = 213
+                dims[col] = false
             }
         }
         return runs(cells, colors, dims)
