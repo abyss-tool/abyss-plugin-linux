@@ -110,7 +110,7 @@ internal class DashboardController(
     // ── 终端 ───────────────────────────────────────────────────────────
 
     /** 终端网格（写入：读线程；读取：界面线程 —— 两边都以 [terminal] 为锁）。 */
-    val terminal = TerminalEmulator(TERMINAL_COLS, TERMINAL_ROWS)
+    val terminal = TerminalEmulator(TERMINAL_COLS, TERMINAL_ROWS, maxScrollback = MAX_SCROLLBACK_LINES)
 
     init {
         // 程序对终端的查询（光标位置 / 设备属性 / 窗口尺寸）由模拟器给出应答，这里写回 PTY
@@ -124,10 +124,17 @@ internal class DashboardController(
     val terminalRevision = mutableLongStateOf(0L)
     private val terminalListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
     private val framePosted = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var lastTitle = ""
     private val frameRunnable = Runnable {
         framePosted.set(false)
         terminalRevision.longValue += 1L
         terminalListeners.forEach { it() }
+        // 程序改了窗口标题（如 shell 显示当前目录）：标题栏要跟着变，需要一次界面刷新
+        val title = terminal.title
+        if (title != lastTitle) {
+            lastTitle = title
+            notifyChanged()
+        }
     }
 
     @Volatile
@@ -1072,6 +1079,9 @@ internal class DashboardController(
 
         /** 降级（exec 单命令）模式的单条命令超时。 */
         const val PIPED_TIMEOUT_SEC = 120
+
+        /** 回滚历史行数上限（此前 500 行，稍长的输出就翻不回去）。 */
+        const val MAX_SCROLLBACK_LINES = 2000
 
         /** 启动动画落幕后静态标志下方的一行说明。 */
         const val SPLASH_SUBTITLE = "Alpine 容器 · 终端已就绪"

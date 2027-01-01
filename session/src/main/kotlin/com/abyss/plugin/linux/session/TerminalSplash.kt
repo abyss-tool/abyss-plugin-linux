@@ -25,7 +25,7 @@ object TerminalSplash {
     private const val CR: String = "\r"
 
     /** 帧间隔：龙卷旋转的速度感来自它，太快会闪、太慢像卡顿。 */
-    const val FRAME_INTERVAL_MS: Long = 70L
+    const val FRAME_INTERVAL_MS: Long = 60L
 
     /** 龙卷旋转帧数 + 收束帧数（收束：漏斗向中线坍缩，最后一帧是一道闪光）。 */
     const val VORTEX_FRAMES: Int = 34

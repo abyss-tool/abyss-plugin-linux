@@ -83,6 +83,9 @@ class TerminalView(context: Context) : View(context) {
     private var defaultFg: Int = 0xFFE6E6E6.toInt()
     private var defaultBg: Int = 0xFF101318.toInt()
 
+    /** ANSI 16 色的覆盖表（HUD 主题用）；为空时用终端调色板。 */
+    private var basicColors: IntArray? = null
+
     private var textSizeSp: Float = DEFAULT_TEXT_SIZE_SP
     private var cellWidth = 1f
     private var cellHeight = 1f
@@ -236,6 +239,12 @@ class TerminalView(context: Context) : View(context) {
         invalidate()
     }
 
+    /** 覆盖 ANSI 16 色（主题取色）；传空恢复终端调色板。 */
+    fun setBasicColors(colors: IntArray?) {
+        basicColors = colors?.takeIf { it.size >= 16 }
+        invalidate()
+    }
+
     /** 是否响应点按弹出软键盘（单命令模式关闭：命令从输入框发出）。 */
     fun setKeyboardEnabled(enabled: Boolean) {
         keyboardEnabled = enabled
@@ -326,6 +335,7 @@ class TerminalView(context: Context) : View(context) {
     private fun colorOf(value: Int, foreground: Boolean): Int = when {
         value == TerminalEmulator.DEFAULT_FG || value == TerminalEmulator.DEFAULT_BG -> if (foreground) defaultFg else defaultBg
         value and TerminalEmulator.TRUE_COLOR_FLAG != 0 -> (0xFF000000L or (value and 0xFFFFFF).toLong()).toInt()
+        value < 16 && basicColors != null -> basicColors!![value]
         else -> (0xFF000000L or TerminalEmulator.paletteColor(value).toLong()).toInt()
     }
 

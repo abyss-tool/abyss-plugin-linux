@@ -10,6 +10,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,10 @@ internal fun TerminalScreen(
     var ctrlLatched by remember { mutableStateOf(false) }
     var altLatched by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
+    // 动画落幕后自动获得焦点：外接键盘可以直接敲，不必先点一下画面（软键盘仍由点按唤出）
+    LaunchedEffect(controller.splashPlaying) {
+        if (!controller.splashPlaying) view.requestFocus()
+    }
     DisposableEffect(view) {
         view.onLatchesChanged = { ctrl, alt ->
             ctrlLatched = ctrl
@@ -112,6 +117,7 @@ private fun ExtraKeysRow(
         KeyCap("TAB") { onKey(TerminalInput.TAB) }
         KeyCap("CTRL", active = ctrlLatched, onClick = onCtrlToggle)
         KeyCap("ALT", active = altLatched, onClick = onAltToggle)
+        KeyCap("^C") { onKey(TerminalInput.ctrl('C') ?: TerminalInput.ESC) }
         KeyCap("←") { onKey(TerminalInput.arrowKey('D')) }
         KeyCap("↑") { onKey(TerminalInput.arrowKey('A')) }
         KeyCap("↓") { onKey(TerminalInput.arrowKey('B')) }

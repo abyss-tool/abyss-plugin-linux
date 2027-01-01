@@ -50,8 +50,15 @@ internal fun TerminalTab(controller: DashboardController, onOpenSettings: () -> 
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val title = controller.terminal.title
             Text(
-                text = if (controller.terminalPiped) "单命令模式 · 当前执行方式不支持交互终端" else "交互终端",
+                text = if (controller.terminalPiped) {
+                    "单命令模式 · 当前执行方式不支持交互终端"
+                } else if (title.isNotBlank()) {
+                    title.take(40)
+                } else {
+                    "交互终端"
+                },
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
