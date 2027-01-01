@@ -210,7 +210,7 @@ class TerminalView(context: Context) : View(context) {
         isFocusableInTouchMode = true
         setWillNotDraw(false)
         isVerticalScrollBarEnabled = true
-        scrollbarStyle = SCROLLBARS_INSIDE_OVERLAY
+        scrollBarStyle = SCROLLBARS_INSIDE_OVERLAY
         updateFont()
     }
 
@@ -599,7 +599,7 @@ class TerminalView(context: Context) : View(context) {
             altLatched = false
             syncLatches()
             // 锁存只作用于第一个字符，其余按普通输入
-            val first = text.codePointAt(0)
+            val first = Character.codePointAt(text, 0)
             val rest = text.substring(Character.charCount(first))
             keyWithModifiers(target, first, ctrl, alt, shift = false)
             if (rest.isNotEmpty()) target.sendText(rest.replace("\n", "\r"))

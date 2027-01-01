@@ -102,10 +102,6 @@ internal class DashboardController(
     private var splashRows = 0
     private val notifyScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    init {
-        // 程序对终端的查询（光标位置 / 设备属性 / 窗口尺寸）由模拟器给出应答，这里写回 PTY
-        terminal.onResponse = { text -> write(text.toByteArray(Charsets.UTF_8)) }
-    }
     private val notifyRunnable = Runnable {
         notifyScheduled.set(false)
         onUpdate()
@@ -115,6 +111,11 @@ internal class DashboardController(
 
     /** 终端网格（写入：读线程；读取：界面线程 —— 两边都以 [terminal] 为锁）。 */
     val terminal = TerminalEmulator(TERMINAL_COLS, TERMINAL_ROWS)
+
+    init {
+        // 程序对终端的查询（光标位置 / 设备属性 / 窗口尺寸）由模拟器给出应答，这里写回 PTY
+        terminal.onResponse = { text -> write(text.toByteArray(Charsets.UTF_8)) }
+    }
 
     /**
      * 网格内容代数：每批新输出 / 清屏 / 缩放 +1。递增按帧合并 —— 输出再快，主线程每个
