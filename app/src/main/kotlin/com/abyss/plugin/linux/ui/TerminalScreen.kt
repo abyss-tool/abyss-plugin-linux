@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -34,6 +35,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isShiftPressed
@@ -79,7 +81,11 @@ import kotlin.math.roundToInt
  * 其它面板的刷新（列目录、装包、拖字号）不会再连带把终端整屏重画一遍。
  */
 @Composable
-internal fun TerminalScreen(controller: DashboardController, modifier: Modifier = Modifier) {
+internal fun TerminalScreen(
+    controller: DashboardController,
+    inputEnabled: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
     val fontSize = controller.fontSizeSp
     val style = remember(fontSize) { TextStyle(fontFamily = FontFamily.Monospace, fontSize = fontSize.sp) }
     val textMeasurer = rememberTextMeasurer()
@@ -92,10 +98,11 @@ internal fun TerminalScreen(controller: DashboardController, modifier: Modifier 
     var field by remember { mutableStateOf(TextFieldValue(" ")) }
     var ctrlLatched by remember { mutableStateOf(false) }
     var altLatched by remember { mutableStateOf(false) }
+    var pendingBackspaces by remember { mutableIntStateOf(0) }
+    var backspaceJob by remember { mutableStateOf<Job?>(null) }
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
-    val pendingBackspace = remember { mutableListOf<Job>() }
     val clipboard = LocalClipboardManager.current
 
     fun focusTerminal() {
@@ -103,13 +110,39 @@ internal fun TerminalScreen(controller: DashboardController, modifier: Modifier 
         keyboard?.show()
     }
 
+    /** 组词开始：取消可能误发的退格（部分输入法开始组词时会先删掉光标前一个字符做探测）。 */
+    fun cancelBackspaces() {
+        backspaceJob?.cancel()
+        backspaceJob = null
+        pendingBackspaces = 0
+    }
+
     fun scheduleBackspace() {
-        pendingBackspace.forEach { it.cancel() }
-        pendingBackspace.clear()
-        pendingBackspace += scope.launch {
+        // 连按 / 长按退格会连续把文本框删空：逐次计数，延迟后按次数一并补发。
+        // 此前每次新事件都取消上一次，按住退格删一个词只会删掉一个字符。
+        pendingBackspaces++
+        backspaceJob?.cancel()
+        backspaceJob = scope.launch {
             delay(BACKSPACE_DEBOUNCE_MS)
-            controller.sendKey(TerminalInput.BACKSPACE)
+            val count = pendingBackspaces
+            pendingBackspaces = 0
+            repeat(count) { controller.sendKey(TerminalInput.BACKSPACE) }
         }
+    }
+
+    /** 实体键盘：方向 / Tab / Esc / Ctrl 组合 / 功能键映射为转义序列并消费；普通字符交给文本框。 */
+    fun terminalKeys(event: KeyEvent): Boolean {
+        if (event.type != KeyEventType.KeyDown) return false
+        val applicationCursor = synchronized(controller.terminal) { controller.terminal.applicationCursorKeys }
+        val sequence = HardwareKeys.sequenceFor(
+            key = event.key,
+            ctrl = event.isCtrlPressed,
+            alt = event.isAltPressed,
+            shift = event.isShiftPressed,
+            applicationCursorKeys = applicationCursor,
+        ) ?: return false
+        controller.sendKey(sequence)
+        return true
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -153,9 +186,6 @@ internal fun TerminalScreen(controller: DashboardController, modifier: Modifier 
                 }
             }
         }
-        Canvas(
-            modifier = Modifier.fillMaxSize(),
-        ) { drawBlock() }
 
         /** 当前滚动位置下第 [visibleRow] 行的文本（长按复制用）。 */
         fun lineTextAt(visibleRow: Int): String {
@@ -176,97 +206,100 @@ internal fun TerminalScreen(controller: DashboardController, modifier: Modifier 
             return line.plainText()
         }
 
-        // 透明的软键盘承接层：值始终回到「哨兵空格」，输入一律即时转发给 PTY。
-        BasicTextField(
-            value = field,
-            onValueChange = { next ->
-                if (next.composition != null) {
-                    // 正在组词（中文 / 拼音）：先不发，等上屏；并取消可能误发的退格。
-                    pendingBackspace.forEach { it.cancel() }
-                    pendingBackspace.clear()
-                    field = next
-                    return@BasicTextField
+        // 手势层：有逐键输入时挂在透明的文本框上；单命令模式没有逐键输入，挂在画布上
+        // （否则点一下网格就弹出键盘、每敲一个字母就被当成一条命令执行）
+        val gestures = Modifier
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = {
+                        scrollOffset = 0
+                        // 启动动画播放中：点一下只跳过动画、不弹键盘，再点一下才进入输入
+                        if (controller.splashPlaying) controller.skipSplash() else focusTerminal()
+                    },
+                    onLongPress = { offset ->
+                        val row = (offset.y / cell.height).toInt().coerceIn(0, rows - 1)
+                        val text = lineTextAt(row)
+                        if (text.isNotBlank()) {
+                            clipboard.setText(AnnotatedString(text))
+                            controller.postMessage("已复制本行")
+                        }
+                    },
+                )
+            }
+            .pointerInput(cell.height) {
+                var zoomAccumulator = 1f
+                detectTransformGestures { _, pan, zoom, _ ->
+                    if (zoom != 1f) {
+                        zoomAccumulator *= zoom
+                        if (zoomAccumulator > ZOOM_STEP || zoomAccumulator < 1f / ZOOM_STEP) {
+                            controller.setFontSize(controller.fontSizeSp * zoomAccumulator)
+                            zoomAccumulator = 1f
+                        }
+                    } else if (pan.y != 0f) {
+                        val maxScroll = controller.terminal.scrollbackSize()
+                        scrollOffset = (scrollOffset - (pan.y / cell.height).roundToInt()).coerceIn(0, maxScroll)
+                    }
                 }
-                val text = next.text
-                when {
-                    text.isEmpty() -> scheduleBackspace()
-                    text.length > 1 -> {
-                        val inserted = text.substring(1)
-                        when {
-                            ctrlLatched -> {
-                                // Ctrl + 数字 / 空白 / 非 ASCII 没有 Ctrl 形态：按普通字符处理，不再崩溃。
-                                inserted.firstOrNull()?.let { first ->
-                                    val sequence = TerminalInput.ctrl(first)
-                                    if (sequence != null) controller.sendKey(sequence) else controller.sendInput(first.toString())
+            }
+
+        Canvas(
+            modifier = (if (inputEnabled) Modifier else gestures).fillMaxSize(),
+        ) { drawBlock() }
+
+        if (inputEnabled) {
+            // 透明的软键盘承接层：值始终回到「哨兵空格」，输入一律即时转发给 PTY。
+            BasicTextField(
+                value = field,
+                onValueChange = { next ->
+                    if (next.composition != null) {
+                        // 正在组词（中文 / 拼音）：先不发，等上屏；并取消可能误发的退格。
+                        cancelBackspaces()
+                        field = next
+                        return@BasicTextField
+                    }
+                    val text = next.text
+                    when {
+                        text.isEmpty() -> scheduleBackspace()
+                        text.length > 1 -> {
+                            val inserted = text.substring(1)
+                            when {
+                                ctrlLatched -> {
+                                    // Ctrl + 数字 / 空白 / 非 ASCII 没有 Ctrl 形态：按普通字符处理，不再崩溃。
+                                    inserted.firstOrNull()?.let { first ->
+                                        val sequence = TerminalInput.ctrl(first)
+                                        if (sequence != null) controller.sendKey(sequence) else controller.sendInput(first.toString())
+                                    }
+                                    ctrlLatched = false
                                 }
-                                ctrlLatched = false
+                                altLatched -> {
+                                    // Alt + 字母按 xterm 惯例发小写（Shift 同时按下才发大写）
+                                    inserted.firstOrNull()?.let { first ->
+                                        val letter = if (first.isLetter()) (if (first.isUpperCase()) first else first.lowercaseChar()) else first
+                                        controller.sendKey("${TerminalInput.ESC}$letter")
+                                    }
+                                    altLatched = false
+                                }
+                                inserted.isNotEmpty() -> controller.sendInput(inserted.replace("\n", "\r"))
                             }
-                            altLatched -> {
-                                inserted.firstOrNull()?.let { first -> controller.sendKey("${TerminalInput.ESC}$first") }
-                                altLatched = false
-                            }
-                            inserted.isNotEmpty() -> controller.sendInput(inserted.replace("\n", "\r"))
                         }
                     }
-                }
-                field = TextFieldValue(" ")
-            },
-            textStyle = style.copy(color = Color.Transparent),
-            cursorBrush = SolidColor(Color.Transparent),
-            keyboardOptions = KeyboardOptions(
-                // 终端输入：关闭自动纠错与大写锁定，否则输入法会「纠正」命令与路径
-                autoCorrect = false,
-                capitalization = KeyboardCapitalization.None,
-                keyboardType = KeyboardType.Text,
-            ),
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = {
-                            scrollOffset = 0
-                            focusTerminal()
-                        },
-                        onLongPress = { offset ->
-                            val row = (offset.y / cell.height).toInt().coerceIn(0, rows - 1)
-                            val text = lineTextAt(row)
-                            if (text.isNotBlank()) {
-                                clipboard.setText(AnnotatedString(text))
-                                controller.postMessage("已复制本行")
-                            }
-                        },
-                    )
-                }
-                .pointerInput(cell.height) {
-                    var zoomAccumulator = 1f
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        if (zoom != 1f) {
-                            zoomAccumulator *= zoom
-                            if (zoomAccumulator > ZOOM_STEP || zoomAccumulator < 1f / ZOOM_STEP) {
-                                controller.setFontSize(controller.fontSizeSp * zoomAccumulator)
-                                zoomAccumulator = 1f
-                            }
-                        } else if (pan.y != 0f) {
-                            val maxScroll = controller.terminal.scrollbackSize()
-                            scrollOffset = (scrollOffset - (pan.y / cell.height).roundToInt()).coerceIn(0, maxScroll)
-                        }
-                    }
-                }
-                .onPreviewKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    val applicationCursor = synchronized(controller.terminal) { controller.terminal.applicationCursorKeys }
-                    val sequence = HardwareKeys.sequenceFor(
-                        key = event.key,
-                        ctrl = event.isCtrlPressed,
-                        alt = event.isAltPressed,
-                        shift = event.isShiftPressed,
-                        applicationCursorKeys = applicationCursor,
-                    ) ?: return@onPreviewKeyEvent false
-                    controller.sendKey(sequence)
-                    true
-                }
-                .focusRequester(focusRequester),
-        )
+                    field = TextFieldValue(" ")
+                },
+                textStyle = style.copy(color = Color.Transparent),
+                cursorBrush = SolidColor(Color.Transparent),
+                keyboardOptions = KeyboardOptions(
+                    // 终端输入：关闭自动纠错与大写锁定，否则输入法会「纠正」命令与路径
+                    autoCorrect = false,
+                    capitalization = KeyboardCapitalization.None,
+                    keyboardType = KeyboardType.Text,
+                ),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(gestures)
+                    .onPreviewKeyEvent { event -> terminalKeys(event) }
+                    .focusRequester(focusRequester),
+            )
+        }
     }
 
     ExtraKeysRow(

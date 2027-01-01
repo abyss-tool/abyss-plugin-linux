@@ -76,6 +76,13 @@ internal class RuntimeKernel private constructor(private val app: Application) {
             prefs.fontSizeSp = value
         }
 
+    /** 打开面板时播放启动动画。 */
+    var splashEnabled: Boolean = prefs.splashEnabled
+        set(value) {
+            field = value
+            prefs.splashEnabled = value
+        }
+
     val pluginVersion: String by lazy {
         runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull() ?: "0.0.0"
     }

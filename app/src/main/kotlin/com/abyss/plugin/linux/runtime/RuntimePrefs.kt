@@ -11,7 +11,7 @@ import com.abyss.plugin.linux.asset.ApkMirror
  * 三个开关原先只存在于 [RuntimeKernel] 的内存字段里，进程被系统回收后全部
  * 回到默认值 —— 用户明明切到了清华源，下次打开又变回官方源。
  *
- * 只存镜像源 / 执行宿主偏好 / 工作区保留 / 终端字号四类原子的用户偏好，不存任何会话数据与命令正文（SEC-009 数据最小化）。
+ * 只存镜像源 / 执行宿主偏好 / 工作区保留 / 终端字号 / 启动动画五类原子的用户偏好，不存任何会话数据与命令正文（SEC-009 数据最小化）。
  */
 internal class RuntimePrefs(context: Context) {
 
@@ -46,12 +46,20 @@ internal class RuntimePrefs(context: Context) {
             prefs.edit().putFloat(KEY_FONT_SIZE, value).apply()
         }
 
+    /** 打开面板时播放「深渊龙卷」启动动画（默认开；设置里可关）。 */
+    var splashEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SPLASH, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_SPLASH, value).apply()
+        }
+
     companion object {
         const val FILE_NAME: String = "abyss_linux_runtime"
         const val KEY_MIRROR: String = "mirror"
         const val KEY_PREFER_SHELL: String = "prefer_shell"
         const val KEY_KEEP_WORKSPACE: String = "keep_workspace"
         const val KEY_FONT_SIZE: String = "font_size_sp"
+        const val KEY_SPLASH: String = "splash_enabled"
         const val DEFAULT_FONT_SIZE_SP: Float = 13f
     }
 }

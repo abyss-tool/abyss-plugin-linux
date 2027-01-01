@@ -334,7 +334,7 @@ private fun StatusCard(controller: DashboardController, onOpenTerminal: () -> Un
     }
 }
 
-/** 快捷设置：镜像源 / 终端字号 / 高级（优先 Shizuku）。 */
+/** 快捷设置：镜像源 / 终端字号 / 启动动画 / 高级（优先 Shizuku）。 */
 @Composable
 private fun QuickSettingsCard(controller: DashboardController, onMirrorClick: () -> Unit) {
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -363,6 +363,21 @@ private fun QuickSettingsCard(controller: DashboardController, onMirrorClick: ()
                             enabled = controller.fontSizeSp < DashboardController.MAX_FONT_SP,
                         ) { Text("+") }
                     }
+                },
+            )
+            ListItem(
+                headlineContent = { Text("启动动画") },
+                supportingContent = {
+                    Text(
+                        if (controller.splashEnabled) {
+                            "打开面板时播放深渊龙卷动画，落幕后显示 ABYSS 字标与 Linux 企鹅。播放时点一下终端即可跳过。"
+                        } else {
+                            "已关闭：打开面板直接进入终端提示符。终端页的「动画」按钮可随时重播。"
+                        },
+                    )
+                },
+                trailingContent = {
+                    Switch(checked = controller.splashEnabled, onCheckedChange = { controller.setSplashEnabled(it) })
                 },
             )
             ListItem(

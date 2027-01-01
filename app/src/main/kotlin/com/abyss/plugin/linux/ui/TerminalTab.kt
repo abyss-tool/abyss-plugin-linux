@@ -56,11 +56,17 @@ internal fun TerminalTab(controller: DashboardController, onOpenSettings: () -> 
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
+            if (controller.splashPlaying) {
+                TextButton(onClick = { controller.skipSplash() }) { Text("跳过动画") }
+            } else {
+                TextButton(onClick = { controller.replaySplash() }, enabled = controller.terminalReady) { Text("动画") }
+            }
             TextButton(onClick = { controller.clearTerminal() }, enabled = controller.terminalReady) { Text("清屏") }
             TextButton(onClick = { controller.startTerminal() }, enabled = !controller.busy && controller.terminalReady) { Text("重启 Shell") }
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            TerminalScreen(controller, modifier = Modifier.fillMaxSize())
+            // 单命令模式没有逐键输入：终端网格不再承接软键盘，命令一律从下方输入框发出
+            TerminalScreen(controller, inputEnabled = !controller.terminalPiped, modifier = Modifier.fillMaxSize())
             val error = controller.terminalError
             when {
                 error != null -> BlockingOverlay(
@@ -70,7 +76,8 @@ internal fun TerminalTab(controller: DashboardController, onOpenSettings: () -> 
                         Button(onClick = onOpenSettings) { Text("查看设置") }
                     },
                 )
-                !controller.terminalReady -> Surface(
+                // 启动动画期间不盖加载层：动画本身就是在等连接
+                !controller.terminalReady && !controller.splashPlaying -> Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
                 ) {

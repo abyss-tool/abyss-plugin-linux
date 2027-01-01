@@ -20,6 +20,7 @@ import com.abyss.plugin.linux.runtime.ExecCommandData
 import com.abyss.plugin.linux.runtime.IOutputSink
 import com.abyss.plugin.linux.session.TerminalEmulator
 import com.abyss.plugin.linux.session.TerminalInput
+import com.abyss.plugin.linux.session.TerminalSplash
 import com.abyss.plugin.linux.shizuku.ShizukuBridge
 import java.io.IOException
 import java.util.concurrent.ExecutorService
@@ -70,6 +71,10 @@ internal class DashboardController(
         private set
 
     @Volatile
+    var splashEnabled: Boolean = kernel.splashEnabled
+        private set
+
+    @Volatile
     var decision: EngineProbe.Decision? = null
         private set
 
@@ -87,6 +92,12 @@ internal class DashboardController(
     private var terminalPtyId: String? = null
     private var terminalMaster: ParcelFileDescriptor? = null
     private var terminalGeneration = 0
+    private val splashLock = Any()
+    private var splashHolding = false
+    private val held = StringBuilder()
+    private var splashPlayed = false
+    private var splashCols = 0
+    private var splashRows = 0
     private val notifyScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
     private val notifyRunnable = Runnable {
         notifyScheduled.set(false)
@@ -113,6 +124,11 @@ internal class DashboardController(
     /** 终端打开失败且不会自动重试的原因（人话；空 = 无）。重置环境 / 重新检测后清空。 */
     @Volatile
     var terminalError: String? = null
+        private set
+
+    /** 启动动画正在播放：终端输出先暂存，动画落幕后按原顺序放出。 */
+    @Volatile
+    var splashPlaying: Boolean = false
         private set
 
     @Volatile
@@ -192,6 +208,103 @@ internal class DashboardController(
         fontSizeSp = next
         kernel.fontSizeSp = next
         notifyChanged()
+    }
+
+    /** 设置页开关：是否在打开面板时播放启动动画。 */
+    fun setSplashEnabled(value: Boolean) {
+        splashEnabled = value
+        kernel.splashEnabled = value
+        postMessage(if (value) "下次打开面板时播放启动动画" else "已关闭启动动画")
+    }
+
+    /** 重播启动动画：在当前终端上原地播放，播放期间的输出照常暂存、落幕后放出。 */
+    fun replaySplash() {
+        if (splashPlaying || !terminalReady) return
+        if (!TerminalSplash.fits(terminal.cols, terminal.rows)) {
+            postMessage("终端窗口太小，放不下启动动画")
+            return
+        }
+        beginSplash(terminalGeneration)
+    }
+
+    /** 立即结束启动动画（点按终端 / 按键 / 清屏时触发）；没在播放时什么也不做。 */
+    fun skipSplash() {
+        synchronized(splashLock) { if (!splashHolding) return }
+        finishSplash(terminalGeneration)
+    }
+
+    /**
+     * 启动动画：独立线程逐帧写入终端网格（不占用 [executor]，装包 / 列目录等操作不受影响）。
+     * 帧与「是否仍在播放」的判断都在 [splashLock] 内完成，结束（[finishSplash]）走同一把锁，
+     * 所以跳过之后不会再有迟到的帧盖到静态标志上。
+     */
+    private fun beginSplash(generation: Int) {
+        synchronized(splashLock) {
+            held.setLength(0)
+            splashHolding = true
+        }
+        splashPlaying = true
+        synchronized(terminal) {
+            splashCols = terminal.cols
+            splashRows = terminal.rows
+            terminal.feed(TerminalSplash.begin(TerminalSplash.Layout(terminal.cols, terminal.rows), terminal.cursorRow, terminal.rows))
+        }
+        bumpTerminal()
+        scheduleNotify()
+        thread(name = "abyss-terminal-splash", isDaemon = true) {
+            try {
+                var index = 0
+                while (index < TerminalSplash.FRAME_COUNT) {
+                    if (generation != terminalGeneration) break
+                    var resized = false
+                    synchronized(splashLock) {
+                        if (!splashHolding) return@thread
+                        synchronized(terminal) {
+                            // 网格行列变了（开场时界面刚算出真实尺寸，或播放途中旋转 / 改字号）：
+                            // 原地重画会错位，清屏后把动画区挪到屏幕顶部。刚开始播的从头重放，已播大半的直接落幕。
+                            if (terminal.cols != splashCols || terminal.rows != splashRows) {
+                                terminal.feed("${TerminalSplash.ESC}[H${TerminalSplash.ESC}[2J${TerminalSplash.ESC}7")
+                                splashCols = terminal.cols
+                                splashRows = terminal.rows
+                                if (index < SPLASH_RESIZE_RESTART_FRAMES) index = -1 else resized = true
+                            } else {
+                                terminal.feed(TerminalSplash.restore() + TerminalSplash.frame(TerminalSplash.Layout(terminal.cols, terminal.rows), index))
+                            }
+                        }
+                    }
+                    if (resized) break
+                    bumpTerminal()
+                    scheduleNotify()
+                    index++
+                    Thread.sleep(TerminalSplash.FRAME_INTERVAL_MS)
+                }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } finally {
+                finishSplash(generation)
+            }
+        }
+    }
+
+    /** 落幕：写下静态标志（Tux + ABYSS），再按原顺序放出动画期间暂存的终端输出。 */
+    private fun finishSplash(generation: Int, banner: Boolean = true) {
+        val buffered = synchronized(splashLock) {
+            if (!splashHolding) return
+            splashHolding = false
+            if (banner && generation == terminalGeneration && TerminalSplash.fits(terminal.cols, terminal.rows)) {
+                synchronized(terminal) {
+                    val layout = TerminalSplash.Layout(terminal.cols, terminal.rows)
+                    terminal.feed(TerminalSplash.end(layout, SPLASH_SUBTITLE) + TerminalSplash.newline())
+                }
+            }
+            val text = held.toString()
+            held.setLength(0)
+            text
+        }
+        splashPlaying = false
+        appendTerminal(buffered, generation)
+        bumpTerminal()
+        scheduleNotify()
     }
 
     /** Shizuku 授权请求；回调回到主线程后重新自检。 */
@@ -310,9 +423,13 @@ internal class DashboardController(
         closeTerminal()
         synchronized(terminal) { terminal.reset() }
         terminalError = null
-        val session = localSession()
+        // 启动动画只在本次打开面板后的第一次连接时播放；「重启 Shell」「重试」不再重复
+        val withSplash = !splashPlayed && kernel.splashEnabled && TerminalSplash.fits(terminal.cols, terminal.rows)
+        splashPlayed = true
         val generation = ++terminalGeneration
+        if (withSplash) beginSplash(generation)
         try {
+            val session = localSession()
             val handle = session.openPtyFd(terminal.cols, terminal.rows, null)
             val master = handle.masterPfd
                 ?: throw IllegalStateException(
@@ -331,30 +448,31 @@ internal class DashboardController(
                         val count = input.read(chunk)
                         if (count < 0) break
                         val text = utf8.push(chunk, count)
-                        if (text.isNotEmpty()) appendTerminal(text, generation)
+                        if (text.isNotEmpty()) emit(text, generation)
                     }
                 } catch (e: IOException) {
                     // 会话关闭后管道断开属于正常收尾。
                 }
                 if (generation == terminalGeneration) {
-                    appendTerminal("\r\n[终端已断开]\r\n", generation)
+                    emit("\r\n[终端已断开]\r\n", generation)
                     terminalReady = false
                     scheduleNotify()
                 }
             }
         } catch (e: RuntimeException) {
             val reason = humanize(e)
-            if (!isPtyUnsupported(e)) {
-                // 不是「宿主不支持 PTY」的失败：如实记下原因并停止自动重试，面板给出重试按钮。
-                terminalError = reason
-                terminalReady = false
-            } else {
+            val session = local
+            if (isPtyUnsupported(e) && session != null) {
                 terminalPiped = true
                 terminalReady = true
-                synchronized(terminal) {
-                    terminal.feed("当前执行方式不支持交互终端 —— 已降级为单命令模式（逐条执行，无逐键交互与 Ctrl-C）。\r\n")
-                }
+                emit("当前执行方式不支持交互终端 —— 已降级为单命令模式（逐条执行，无逐键交互与 Ctrl-C）。\r\n", generation)
                 bumpTerminal()
+            } else {
+                // 不是「宿主不支持 PTY」的失败（含会话打不开）：如实记下原因并停止自动重试，
+                // 面板给出重试按钮 —— 此前会话打开失败只弹提示，页签会无限重连。
+                terminalError = reason
+                terminalReady = false
+                finishSplash(generation, banner = false)
             }
         }
         notifyChanged()
@@ -364,6 +482,25 @@ internal class DashboardController(
     private fun isPtyUnsupported(e: RuntimeException): Boolean {
         val text = e.message ?: return false
         return text.contains("E_PTY_UNSUPPORTED") || text.contains("E_FEATURE_UNSUPPORTED")
+    }
+
+    /**
+     * 终端输出的唯一入口：启动动画播放期间先暂存（否则提示符会插进画面中间），
+     * 动画落幕后按原顺序一并放出。暂存超过上限时立即停止暂存，宁可画面被打断也不吃内存。
+     */
+    private fun emit(text: String, generation: Int) {
+        if (text.isEmpty() || generation != terminalGeneration) return
+        val pass = synchronized(splashLock) {
+            if (!splashHolding) true
+            else if (held.length + text.length > HELD_LIMIT_CHARS) {
+                splashHolding = false
+                true
+            } else {
+                held.append(text)
+                false
+            }
+        }
+        if (pass) appendTerminal(text, generation)
     }
 
     private fun appendTerminal(text: String, generation: Int) {
@@ -398,6 +535,7 @@ internal class DashboardController(
     /** 软键盘 / 附加按键输入：直接写入 PTY（交互模式）或整行执行（降级模式）。 */
     fun sendInput(text: String) {
         if (text.isEmpty()) return
+        if (splashPlaying) skipSplash()
         if (terminalPiped) {
             execPiped(text)
             return
@@ -407,6 +545,7 @@ internal class DashboardController(
 
     /** 附加按键：以转义序列形式发送（交互模式）；降级模式下只处理回车 / Ctrl-C。 */
     fun sendKey(sequence: String) {
+        if (splashPlaying) skipSplash()
         if (terminalPiped) {
             if (sequence == TerminalInput.ENTER) execPiped("")
             return
@@ -417,6 +556,7 @@ internal class DashboardController(
     fun paste(text: String) {
         val clean = text.trimEnd('\n')
         if (clean.isEmpty()) return
+        if (splashPlaying) skipSplash()
         if (terminalPiped) {
             clean.lineSequence().filter { it.isNotBlank() }.forEach { execPiped(it) }
             return
@@ -429,6 +569,7 @@ internal class DashboardController(
      * （含回滚历史）—— 此前只清界面，shell 的屏幕状态与显示不一致。
      */
     fun clearTerminal() {
+        if (splashPlaying) skipSplash()
         if (!terminalPiped && terminalReady) runCatching { write(TerminalInput.CTRL_L.toByteArray(Charsets.UTF_8)) }
         synchronized(terminal) { terminal.clearAll() }
         bumpTerminal()
@@ -438,13 +579,15 @@ internal class DashboardController(
     /** 降级模式：一条命令一次 exec，输出与退出码照常进终端网格。 */
     private fun execPiped(command: String) {
         val session = local ?: return
-        synchronized(terminal) { terminal.feed("\$ $command\r\n") }
-        bumpTerminal()
+        val script = command.trimEnd('\n').trimEnd('\r')
+        emit("\$ $script\r\n", terminalGeneration)
         scheduleNotify()
         executor.execute {
+            // 每条命令一个解码器：输出分块到达时多字节字符可能被切断，不能按块各自解码
+            val utf8 = Utf8Chunker()
             try {
                 val cmd = ExecCommandData(
-                    argv = listOf("/bin/sh", "-c", command),
+                    argv = listOf("/bin/sh", "-c", script),
                     cwd = "",
                     env = emptyMap(),
                     timeoutSec = PIPED_TIMEOUT_SEC,
@@ -453,7 +596,11 @@ internal class DashboardController(
                 )
                 val sink = object : IOutputSink.Stub() {
                     override fun onChunk(chunk: ByteArray?, isError: Boolean) {
-                        if (chunk != null) appendTerminal(String(chunk, Charsets.UTF_8), terminalGeneration)
+                        if (chunk == null) return
+                        // exec 的输出不经过 PTY 行规程，程序写出的是裸换行：终端里只下移不回行首，
+                        // 会逐行右移成阶梯 —— 这里补成回车换行。
+                        val text = utf8.push(chunk, chunk.size).replace("\r\n", "\n").replace('\n', "\r\n")
+                        emit(text, terminalGeneration)
                     }
 
                     override fun onResult(result: com.abyss.plugin.linux.runtime.ExecResultData?) {
@@ -461,13 +608,9 @@ internal class DashboardController(
                     }
                 }
                 val outcome = session.exec(cmd, null, sink)
-                synchronized(terminal) { terminal.feed("[退出码 ${outcome.exitCode}]\r\n") }
-                bumpTerminal()
-                scheduleNotify()
+                emit("[退出码 ${outcome.exitCode}]\r\n", terminalGeneration)
             } catch (e: RuntimeException) {
-                synchronized(terminal) { terminal.feed("命令执行失败：${humanize(e)}\r\n") }
-                bumpTerminal()
-                scheduleNotify()
+                emit("命令执行失败：${humanize(e)}\r\n", terminalGeneration)
             }
         }
     }
@@ -480,6 +623,12 @@ internal class DashboardController(
         val session = local
         terminalPtyId = null
         terminalMaster = null
+        // 动画随之作废：暂存的输出不再放出，动画线程下一轮检查后自行退出
+        synchronized(splashLock) {
+            splashHolding = false
+            held.setLength(0)
+        }
+        splashPlaying = false
         // 只断开终端，不关闭共享的本地会话（软件包 / 文件面板仍在使用同一工作区）。
         if (id != null && session != null) runCatching { session.closePty(id, null) }
     }
@@ -884,6 +1033,15 @@ internal class DashboardController(
 
         /** 降级（exec 单命令）模式的单条命令超时。 */
         const val PIPED_TIMEOUT_SEC = 120
+
+        /** 启动动画落幕后静态标志下方的一行说明。 */
+        const val SPLASH_SUBTITLE = "Alpine 容器 · 终端已就绪"
+
+        /** 启动动画开始后的前几帧内遇到尺寸变化视为「尺寸刚定下来」，从头重放而不是直接落幕。 */
+        const val SPLASH_RESIZE_RESTART_FRAMES = 6
+
+        /** 启动动画期间最多暂存的输出量（字符）；超过即停止暂存、直接写出。 */
+        const val HELD_LIMIT_CHARS = 256 * 1024
         const val READ_CHUNK_BYTES = 4096
         const val PKG_TIMEOUT_SEC = 60
         const val PKG_INSTALL_TIMEOUT_SEC = 600
