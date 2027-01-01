@@ -124,7 +124,13 @@ internal fun PackagesTab(controller: DashboardController, onOpenTerminal: () -> 
 
         val rows = if (mode == 0) controller.installedPackages else controller.packageResults
         if (mode == 2) {
-            CatalogList(controller, onOpenTerminal, onUninstallSuite = { uninstallSuite = it }, onUndeploy = { undeployTarget = it })
+            CatalogList(
+                controller = controller,
+                onOpenTerminal = onOpenTerminal,
+                modifier = Modifier.weight(1f),
+                onUninstallSuite = { uninstallSuite = it },
+                onUndeploy = { undeployTarget = it },
+            )
         } else {
         LazyColumn(modifier = Modifier.weight(1f)) {
             items(rows, key = { "$mode:${it.name}" }) { row ->
@@ -242,10 +248,11 @@ internal fun PackagesTab(controller: DashboardController, onOpenTerminal: () -> 
 private fun CatalogList(
     controller: DashboardController,
     onOpenTerminal: () -> Unit,
+    modifier: Modifier = Modifier,
     onUninstallSuite: (AppSuite) -> Unit,
     onUndeploy: (DeployRecipe) -> Unit,
 ) {
-    LazyColumn(modifier = Modifier.weight(1f)) {
+    LazyColumn(modifier = modifier) {
         item { SectionHeader("一键部署") }
         items(DeployCatalog.recipes, key = { "deploy:${it.id}" }) { recipe ->
             val version = controller.deployedVersions[recipe.id]
