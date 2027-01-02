@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import com.abyss.plugin.linux.asset.ApkMirror
 import com.abyss.plugin.linux.asset.BundledAssets
 import com.abyss.plugin.linux.asset.Distro
@@ -119,16 +120,24 @@ internal class RuntimeKernel private constructor(private val app: Application) {
             remedyWallMs = prefs.phantomRemedyWallMs,
             nowUptimeMs = SystemClock.elapsedRealtime(),
             nowWallMs = System.currentTimeMillis(),
+            remedyBootCount = prefs.phantomRemedyBootCount,
+            nowBootCount = bootCount(),
         )
         set(value) {
             if (value) {
                 prefs.phantomRemedyUptimeMs = SystemClock.elapsedRealtime()
                 prefs.phantomRemedyWallMs = System.currentTimeMillis()
+                prefs.phantomRemedyBootCount = bootCount()
             } else {
                 prefs.phantomRemedyUptimeMs = 0L
                 prefs.phantomRemedyWallMs = 0L
+                prefs.phantomRemedyBootCount = -1
             }
         }
+
+    /** 开机次数（Android 7.0 起有；个别设备读不到时为 -1）。 */
+    private fun bootCount(): Int =
+        runCatching { Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT) }.getOrDefault(-1)
 
     private var wakeLock: PowerManager.WakeLock? = null
     private val shellCommandCounter = AtomicInteger()

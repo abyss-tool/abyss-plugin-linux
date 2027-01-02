@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
 import android.system.Os
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import com.abyss.plugin.linux.asset.ApkMirror
 import com.abyss.plugin.linux.asset.Distro
@@ -50,8 +51,14 @@ import kotlin.concurrent.thread
 internal class DashboardController(
     private val kernel: RuntimeKernel,
     private val context: Context,
-    private val onUpdate: () -> Unit,
 ) : TerminalViewHost {
+
+    /**
+     * 刷新计数（Compose 快照状态）。本类的字段都是普通字段，Compose 看不见它们的变化；
+     * 界面各层读一下这个计数，[notifyChanged] 之后对应的作用域才会重组。
+     * （只把一个没用到的 Int 参数传给页签是不够的：没用到的参数不参与 Compose 的跳过判断。）
+     */
+    val revision = mutableIntStateOf(0)
 
     @Volatile
     var info: RuntimeInfo = kernel.snapshot()
@@ -109,7 +116,7 @@ internal class DashboardController(
 
     private val notifyRunnable = Runnable {
         notifyScheduled.set(false)
-        onUpdate()
+        revision.intValue++
     }
 
     // ── 终端 ───────────────────────────────────────────────────────────
@@ -206,8 +213,11 @@ internal class DashboardController(
     fun prepare() = launch {
         installing = true
         installFailure = null
-        val failure = kernel.prepare()
-        installing = false
+        val failure = try {
+            kernel.prepare()
+        } finally {
+            installing = false
+        }
         failure?.let {
             installFailure = it.code to it.message
             return@launch fail(it.message)
@@ -264,8 +274,11 @@ internal class DashboardController(
         installing = true
         installFailure = null
         message = "正在安装 ${target.label}"
-        val switchFailure = kernel.prepare()
-        installing = false
+        val switchFailure = try {
+            kernel.prepare()
+        } finally {
+            installing = false
+        }
         switchFailure?.let {
             installFailure = it.code to it.message
             return@launch fail(it.message)
@@ -1131,12 +1144,19 @@ internal class DashboardController(
         env: Map<String, String> = emptyMap(),
         notify: Boolean = false,
     ) = launchPackage(action) {
-        val result = execLocal(
-            listOf("/bin/sh", "-c", script),
-            timeoutSec = PKG_INSTALL_TIMEOUT_SEC,
-            env = env,
-            onChunk = { text, _ -> appendPackageLog(text) },
-        )
+        val result = try {
+            execLocal(
+                listOf("/bin/sh", "-c", script),
+                timeoutSec = PKG_INSTALL_TIMEOUT_SEC,
+                env = env,
+                onChunk = { text, _ -> appendPackageLog(text) },
+            )
+        } catch (e: RuntimeException) {
+            // 设置页看不到软件包页的日志：异常也要经提示条告知
+            packageLog = "${action}失败：${humanize(e)}"
+            if (notify) postMessage(packageLog.take(160))
+            return@launchPackage
+        }
         packageLog = if (result.exitCode == 0) {
             if (packageLog.isBlank()) doneText else packageLog
         } else {
@@ -1225,7 +1245,7 @@ internal class DashboardController(
         var imported = 0
         uris.forEachIndexed { index, uri ->
             val displayName = names.getOrNull(index).orEmpty()
-            val target = joinRelative(fileCwd, sanitizeSegment(displayName.ifBlank { "import-${System.currentTimeMillis()}-$index" }))
+            val target = joinRelative(fileCwd, sanitizeFileName(displayName.ifBlank { "import-${System.currentTimeMillis()}-$index" }))
             val pfd = resolver.openFileDescriptor(uri, "r")
             if (pfd == null) {
                 fileLog = "无法读取所选文件"
@@ -1287,7 +1307,7 @@ internal class DashboardController(
     }
 
     fun createDirectory(name: String) = launchFile {
-        val segment = sanitizeSegment(name)
+        val segment = sanitizeFileName(name)
         val dir = joinRelative(fileCwd, segment)
         val result = execLocal(listOf("/bin/mkdir", "-p", segment), timeoutSec = FILE_TIMEOUT_SEC, cwd = fileCwd)
         fileLog = if (result.exitCode == 0) "已创建目录 /$dir" else "创建目录失败（退出码 ${result.exitCode}）"
@@ -1302,7 +1322,7 @@ internal class DashboardController(
     }
 
     fun renameEntry(entry: FileEntry, newName: String) = launchFile {
-        val target = sanitizeSegment(newName)
+        val target = sanitizeFileName(newName)
         if (target == entry.name) return@launchFile
         val result = execLocal(listOf("/bin/mv", "--", entry.name, target), timeoutSec = FILE_TIMEOUT_SEC, cwd = fileCwd)
         fileLog = if (result.exitCode == 0) "已重命名为 $target" else "重命名失败（退出码 ${result.exitCode}）"
@@ -1374,7 +1394,8 @@ internal class DashboardController(
     private fun joinRelative(base: String, child: String): String =
         if (base.isBlank()) child else "$base/$child"
 
-    private fun sanitizeSegment(name: String): String =
+    /** 导入时的文件名清洗（界面判断「同名文件」时要用同一规则）。 */
+    fun sanitizeFileName(name: String): String =
         name.substringAfterLast('/').replace(Regex("[\\r\\n\\t]"), "").trim().take(120).ifBlank { "file" }
 
     /** 把带错误码前缀的异常文案翻成人话（错误码只进日志，UI 直出人话）。 */
@@ -1413,7 +1434,7 @@ internal class DashboardController(
     private val progressTicker = object : Runnable {
         override fun run() {
             if (!busy) return
-            onUpdate()
+            revision.intValue++
             main.postDelayed(this, PROGRESS_TICK_MS)
         }
     }
@@ -1446,7 +1467,7 @@ internal class DashboardController(
     }
 
     private fun notifyChanged() {
-        main.post(onUpdate)
+        main.post { revision.intValue++ }
     }
 
     companion object {

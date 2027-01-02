@@ -31,6 +31,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonSkippableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -51,8 +52,9 @@ import androidx.compose.ui.unit.dp
  * 包管理器的结论与错误都在最后），卸载需确认。
  */
 @OptIn(ExperimentalMaterial3Api::class)
+@NonSkippableComposable
 @Composable
-internal fun PackagesTab(controller: DashboardController, @Suppress("UNUSED_PARAMETER") frame: Int, onOpenTerminal: () -> Unit) {
+internal fun PackagesTab(controller: DashboardController, onOpenTerminal: () -> Unit) {
     LaunchedEffect(Unit) {
         if (!controller.packageBusy && controller.installedPackages.isEmpty()) controller.refreshInstalledPackages()
         controller.refreshCatalog()
@@ -88,12 +90,12 @@ internal fun PackagesTab(controller: DashboardController, @Suppress("UNUSED_PARA
                 selected = mode == 0,
                 onClick = { mode = 0 },
                 shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
-            ) { Text("已安装 ${controller.installedPackages.size}") }
+            ) { controller.revision.intValue; Text("已安装 ${controller.installedPackages.size}") }
             SegmentedButton(
                 selected = mode == 1,
                 onClick = { mode = 1 },
                 shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
-            ) { Text("搜索结果 ${controller.packageResults.size}") }
+            ) { controller.revision.intValue; Text("搜索结果 ${controller.packageResults.size}") }
             SegmentedButton(
                 selected = mode == 2,
                 onClick = { mode = 2 },
@@ -133,6 +135,8 @@ internal fun PackagesTab(controller: DashboardController, @Suppress("UNUSED_PARA
         } else {
             LazyColumn(modifier = Modifier.weight(1f)) {
                 items(rows, key = { "$mode:${it.name}" }) { row ->
+                    // 列表项各自是重组范围：读一下刷新计数，控制器字段变了这一行才会重组
+                    controller.revision.intValue
                     ListItem(
                         headlineContent = { Text(row.name) },
                         supportingContent = {
@@ -142,6 +146,7 @@ internal fun PackagesTab(controller: DashboardController, @Suppress("UNUSED_PARA
                             }
                         },
                         trailingContent = {
+                            controller.revision.intValue
                             if (row.installed) {
                                 TextButton(onClick = { uninstallTarget = row }, enabled = !controller.packageBusy) {
                                     Text("卸载")
@@ -156,6 +161,7 @@ internal fun PackagesTab(controller: DashboardController, @Suppress("UNUSED_PARA
                 }
                 if (rows.isEmpty()) {
                     item {
+                        controller.revision.intValue
                         EmptyNote(
                             if (mode == 0) {
                                 if (controller.packageBusy) "正在读取已安装列表……" else "还没有安装额外软件包"
@@ -240,6 +246,7 @@ internal fun PackagesTab(controller: DashboardController, @Suppress("UNUSED_PARA
 }
 
 /** 「套件」栏：一键部署的 AI 编程助手 + 常用软件套件 + npm 下载源。 */
+@NonSkippableComposable
 @Composable
 private fun CatalogList(
     controller: DashboardController,
@@ -251,6 +258,7 @@ private fun CatalogList(
     LazyColumn(modifier = modifier) {
         item { SectionHeader("一键部署") }
         items(DeployCatalog.recipes, key = { "deploy:${it.id}" }) { recipe ->
+            controller.revision.intValue
             val version = controller.deployedVersions[recipe.id]
             ListItem(
                 headlineContent = { Text(recipe.name) },
@@ -266,6 +274,7 @@ private fun CatalogList(
                     }
                 },
                 trailingContent = {
+                    controller.revision.intValue
                     Column(horizontalAlignment = Alignment.End) {
                         if (version != null) {
                             Button(onClick = {
@@ -282,6 +291,7 @@ private fun CatalogList(
         }
         item { SectionHeader("常用套件") }
         items(SuiteCatalog.forDistro(controller.distro), key = { "suite:${it.id}" }) { suite ->
+            controller.revision.intValue
             val installed = suite.id in controller.installedSuiteIds
             ListItem(
                 headlineContent = { Text(suite.name) },
@@ -292,6 +302,7 @@ private fun CatalogList(
                     }
                 },
                 trailingContent = {
+                    controller.revision.intValue
                     if (installed) {
                         TextButton(onClick = { onUninstallSuite(suite) }, enabled = !controller.packageBusy) { Text("卸载") }
                     } else {
@@ -302,6 +313,7 @@ private fun CatalogList(
         }
         item { SectionHeader("npm") }
         item {
+            controller.revision.intValue
             ListItem(
                 headlineContent = { Text("npm 下载源") },
                 supportingContent = { Text("需先装好 Node.js（部署 DeepSeek Harness 时会一并安装）") },

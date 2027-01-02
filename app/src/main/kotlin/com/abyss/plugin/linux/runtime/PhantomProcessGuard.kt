@@ -65,16 +65,21 @@ internal object PhantomProcessGuard {
     /**
      * 「已关闭、等待重启生效」是否仍然成立。
      *
-     * 关闭时记下开机计时（[android.os.SystemClock.elapsedRealtime]，重启归零）与墙上时钟；两者此刻
-     * 相对记录值的增量在没重启时几乎相等，重启过则墙上时钟多走出一段关机时间。
-     * 没有记录（任一为 0）→ 不存在待生效的变更。
+     * 首选开机次数（[android.provider.Settings.Global.BOOT_COUNT]，每重启一次 +1）：关闭时与此刻
+     * 相同就是还没重启。没有开机次数时退回时间比对：关闭时记下开机计时
+     * （[android.os.SystemClock.elapsedRealtime]，重启归零）与墙上时钟，两者此刻相对记录值的增量
+     * 在没重启时几乎相等，重启过则墙上时钟多走出一段关机时间（手动改时间超过 [REBOOT_SLACK_MS]
+     * 会误判，所以只作后备）。没有记录（任一为 0）→ 不存在待生效的变更。
      */
     fun rebootPendingSince(
         remedyUptimeMs: Long,
         remedyWallMs: Long,
         nowUptimeMs: Long,
         nowWallMs: Long,
+        remedyBootCount: Int = -1,
+        nowBootCount: Int = -1,
     ): Boolean {
+        if (remedyBootCount > 0 && nowBootCount > 0) return remedyBootCount == nowBootCount
         if (remedyUptimeMs <= 0L || remedyWallMs <= 0L) return false
         val wallDelta = nowWallMs - remedyWallMs
         val uptimeDelta = nowUptimeMs - remedyUptimeMs

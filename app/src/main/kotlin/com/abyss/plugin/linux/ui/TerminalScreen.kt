@@ -11,6 +11,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonSkippableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -32,6 +33,7 @@ import com.abyss.plugin.linux.session.TerminalInput
  * 单命令模式（当前执行方式不支持 PTY）没有逐键输入：视图只负责显示，点一下不弹键盘，
  * 命令一律从下方的输入框发出。
  */
+@NonSkippableComposable
 @Composable
 internal fun TerminalScreen(
     controller: DashboardController,

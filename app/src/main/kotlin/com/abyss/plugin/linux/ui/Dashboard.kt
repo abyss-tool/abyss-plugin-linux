@@ -7,9 +7,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,7 +19,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
@@ -52,10 +52,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.NonSkippableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,6 +75,8 @@ import com.abyss.plugin.linux.probe.EngineProbe
 import com.abyss.plugin.linux.runtime.RuntimeKernel
 import com.abyss.plugin.linux.runtime.api.HostContractActions
 import com.abyss.plugin.linux.runtime.api.ShizukuAuthState
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.launch
 
 /**
  * 面板入口：终端 / 轚件包 / 文件 / 设置四个页签，默认落在终端。
@@ -81,7 +86,6 @@ import com.abyss.plugin.linux.runtime.api.ShizukuAuthState
  */
 class MainActivity : ComponentActivity() {
 
-    private val frame = mutableIntStateOf(0)
     private val initialTab = mutableIntStateOf(DashTab.TERMINAL.index)
     // 宿主每次经扩展点打开面板都会 +1：即使落在同一个页签，也要把用户带回该页签
     private val openTick = mutableIntStateOf(0)
@@ -95,7 +99,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        controller = DashboardController(RuntimeKernel.get(this), this) { frame.intValue++ }
+        controller = DashboardController(RuntimeKernel.get(this), this)
         initialTab.intValue = DashTab.fromIntent(intent)
         // N-APR-001：外观快照刷新（冷启动吃缓存首帧，Provider 结果随后覆盖）。
         com.abyss.plugin.linux.appearance.AppearanceClientHub.shared.refresh(this)
@@ -103,7 +107,7 @@ class MainActivity : ComponentActivity() {
             com.abyss.plugin.linux.appearance.AbyssAppearanceTheme(
                 client = com.abyss.plugin.linux.appearance.AppearanceClientHub.shared,
             ) {
-                Dashboard(controller, frame.intValue, initialTab.intValue, openTick.intValue)
+                Dashboard(controller, initialTab.intValue, openTick.intValue)
             }
         }
         controller.prepare()
@@ -146,14 +150,17 @@ internal enum class DashTab(val index: Int, val label: String, val icon: ImageVe
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun Dashboard(controller: DashboardController, frame: Int, initialTab: Int = DashTab.TERMINAL.index, openTick: Int = 0) {
+@NonSkippableComposable
+internal fun Dashboard(controller: DashboardController, initialTab: Int = DashTab.TERMINAL.index, openTick: Int = 0) {
+    // 控制器的字段不是可观察状态：读一下刷新计数，它的每次 notifyChanged() 才会重组到这里
+    controller.revision.intValue
     val tab = remember { mutableIntStateOf(initialTab) }
     val snackbar = remember { SnackbarHostState() }
+    val uiScope = rememberCoroutineScope()
     var showMirrorDialog by remember { mutableStateOf(false) }
     var showDistroDialog by remember { mutableStateOf(false) }
     var pendingDistro by remember { mutableStateOf<Distro?>(null) }
     var showResetDialog by remember { mutableStateOf(false) }
-    val shownMessage = remember { mutableStateOf("") }
     var showExitDialog by remember { mutableStateOf(false) }
     val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
     // 正在安装系统时按返回键先确认：离开会中断安装
@@ -173,17 +180,15 @@ internal fun Dashboard(controller: DashboardController, frame: Int, initialTab: 
     // 宿主经扩展点动作串再次打开面板（onNewIntent）时切到对应页签；openTick 保证落在同一页签时也生效
     LaunchedEffect(openTick, initialTab) { tab.intValue = initialTab }
 
-    LaunchedEffect(frame) {
-        val current = controller.message
-        if (current.isNotEmpty() && current != shownMessage.value) {
-            shownMessage.value = current
-            try {
-                snackbar.showSnackbar(current)
-            } finally {
-                // 同一条提示下次再出现时也要能看到
-                shownMessage.value = ""
-            }
+    // 提示条：每次刷新都重新读取待显示的提示；取到就先清掉再显示（同一条提示下次还会再出现），
+    // 显示挂在界面作用域上 —— 不随某个 LaunchedEffect 重启而被取消
+    LaunchedEffect(Unit) {
+        snapshotFlow {
+            controller.revision.intValue
+            controller.message
+        }.filter { it.isNotEmpty() }.collect { text ->
             controller.clearMessage()
+            uiScope.launch { snackbar.showSnackbar(text) }
         }
     }
 
@@ -192,10 +197,14 @@ internal fun Dashboard(controller: DashboardController, frame: Int, initialTab: 
         topBar = {
             TopAppBar(
                 title = {
-                    val title = controller.terminal.title.takeIf { currentTab == DashTab.TERMINAL && it.isNotBlank() }
-                    Text(title ?: currentTab.label, maxLines = 1)
+                    // 终端页跟随程序设置的窗口标题（如 shell 显示当前目录），单独观察终端网格的代数
+                    val terminalTitle = controller.terminal.title.takeIf { currentTab == DashTab.TERMINAL && it.isNotBlank() }
+                    controller.terminalRevision.longValue
+                    Text(terminalTitle ?: currentTab.label, maxLines = 1)
                 },
                 actions = {
+                    // 这段是独立的重组范围：读一下刷新计数，忙碌状态与按钮可用性才会随之更新
+                    controller.revision.intValue
                     // 每个页签自己的操作放顶栏（M3：顶栏放 1～2 个操作），页面里不再各摆一排按钮
                     when (currentTab) {
                         DashTab.TERMINAL -> {
@@ -251,14 +260,13 @@ internal fun Dashboard(controller: DashboardController, frame: Int, initialTab: 
     ) { padding ->
         androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             when (tab.intValue) {
-                // frame 随每次状态刷新 +1：把它传进各页签，页签才会随刷新重组
-                // （Kotlin 2.0.20 起默认开启 strong skipping，参数不变的页签会被整段跳过）
-                DashTab.TERMINAL.index -> TerminalTab(controller, frame, onOpenSettings = { tab.intValue = DashTab.SETTINGS.index })
-                DashTab.PACKAGES.index -> PackagesTab(controller, frame, onOpenTerminal = { tab.intValue = DashTab.TERMINAL.index })
-                DashTab.FILES.index -> FilesTab(controller, frame)
+                // 各页签标注了 @NonSkippableComposable：控制器的字段不是可观察状态，
+                // 页签必须跟着这里的每次重组一起重组，否则读到的都是旧值
+                DashTab.TERMINAL.index -> TerminalTab(controller, onOpenSettings = { tab.intValue = DashTab.SETTINGS.index })
+                DashTab.PACKAGES.index -> PackagesTab(controller, onOpenTerminal = { tab.intValue = DashTab.TERMINAL.index })
+                DashTab.FILES.index -> FilesTab(controller)
                 else -> SettingsTab(
                     controller,
-                    frame,
                     onOpenTerminal = { tab.intValue = DashTab.TERMINAL.index },
                     onOpenPackages = { tab.intValue = DashTab.PACKAGES.index },
                     onMirrorClick = { showMirrorDialog = true },
@@ -376,116 +384,96 @@ internal fun Dashboard(controller: DashboardController, frame: Int, initialTab: 
  * 其余是「分区标题 + 列表项」—— 系统、终端、高级、关于。开关用 Switch（整行可点），
  * 单选项在对话框里用单选按钮、当前值写在列表项的说明位；一句话说得清的设置不再配长说明。
  */
+@NonSkippableComposable
 @Composable
-private fun SettingsTab(controller: DashboardController, @Suppress("UNUSED_PARAMETER") frame: Int, onOpenTerminal: () -> Unit, onOpenPackages: () -> Unit, onMirrorClick: () -> Unit, onDistroClick: () -> Unit, onResetClick: () -> Unit) {
+private fun SettingsTab(controller: DashboardController, onOpenTerminal: () -> Unit, onOpenPackages: () -> Unit, onMirrorClick: () -> Unit, onDistroClick: () -> Unit, onResetClick: () -> Unit) {
     val decision = controller.decision
     // 沙箱模式已就绪 = 用户不需要做任何事，状态区收起；重新检测时的短暂 busy 不算，免得列表上下跳动
     val needsAttention = controller.installing || !controller.info.assetsReady || decision?.level != EngineProbe.Level.SANDBOX
-    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+    // 设置页只有十几行：普通可滚动 Column 即可，所有条目都在本页签的重组范围里（见页签上的注解）
+    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
         if (needsAttention) {
-            item { StatusCard(controller, onOpenTerminal, onOpenPackages) }
+            StatusCard(controller, onOpenTerminal, onOpenPackages)
         }
 
-        item { SectionHeader("系统") }
-        item {
-            ListItem(
-                modifier = Modifier.clickable(enabled = !controller.busy, onClick = onDistroClick),
-                headlineContent = { Text("Linux 发行版") },
-                supportingContent = { Text(controller.distro.label) },
-            )
-        }
-        item {
-            ListItem(
-                modifier = Modifier.clickable(enabled = !controller.busy, onClick = onMirrorClick),
-                headlineContent = { Text("软件源") },
-                supportingContent = { Text(controller.mirror.label) },
-            )
-        }
-        item {
-            ListItem(
-                headlineContent = { Text("存储占用") },
-                supportingContent = {
-                    Text("系统 ${formatBytes(controller.storage.rootfsBytes)} · 工作区 ${formatBytes(controller.storage.workspaceBytes)}")
-                },
-            )
-        }
-        item {
-            ListItem(
-                modifier = Modifier.clickable(
-                    enabled = !controller.packageBusy && controller.info.assetsReady,
-                    onClick = { controller.cleanPackageCache() },
-                ),
-                headlineContent = { Text("清理软件包下载缓存") },
-            )
-        }
+        SectionHeader("系统")
+        ListItem(
+            modifier = Modifier.clickable(enabled = !controller.busy, onClick = onDistroClick),
+            headlineContent = { Text("Linux 发行版") },
+            supportingContent = { controller.revision.intValue; Text(controller.distro.label) },
+        )
+        ListItem(
+            modifier = Modifier.clickable(enabled = !controller.busy, onClick = onMirrorClick),
+            headlineContent = { Text("软件源") },
+            supportingContent = { controller.revision.intValue; Text(controller.mirror.label) },
+        )
+        ListItem(
+            headlineContent = { Text("存储占用") },
+            supportingContent = {
+                controller.revision.intValue
+                Text("系统 ${formatBytes(controller.storage.rootfsBytes)} · 工作区 ${formatBytes(controller.storage.workspaceBytes)}")
+            },
+        )
+        ListItem(
+            modifier = Modifier.clickable(
+                enabled = !controller.packageBusy && controller.info.assetsReady,
+                onClick = { controller.cleanPackageCache() },
+            ),
+            headlineContent = { Text("清理软件包下载缓存") },
+        )
         if (controller.phantomApplicable) {
-            item { PhantomProcessRow(controller) }
+            PhantomProcessRow(controller)
         }
 
-        item { SectionHeader("终端") }
-        item {
-            ListItem(
-                headlineContent = { Text("终端字号") },
-                supportingContent = { Text("也可在终端里双指缩放") },
-                trailingContent = { FontSizeStepper(controller) },
-            )
-        }
-        item {
-            SwitchRow(
-                title = "音量减键当作 Ctrl",
-                detail = "只在终端里生效：按住音量减再按字母",
-                checked = controller.volumeDownAsCtrl,
-                onChange = { controller.setVolumeDownAsCtrl(it) },
-            )
-        }
-        item {
-            SwitchRow(
-                title = "启动动画",
-                detail = "打开面板时播放，点一下可跳过",
-                checked = controller.splashEnabled,
-                onChange = { controller.setSplashEnabled(it) },
-            )
-        }
-        item {
-            ListItem(
-                modifier = Modifier.clickable(enabled = controller.splashEnabled && controller.terminalReady, onClick = {
-                    controller.replaySplash()
-                    onOpenTerminal()
-                }),
-                headlineContent = { Text("重播启动动画") },
-            )
-        }
+        SectionHeader("终端")
+        ListItem(
+            headlineContent = { Text("终端字号") },
+            supportingContent = { Text("也可在终端里双指缩放") },
+            trailingContent = { FontSizeStepper(controller) },
+        )
+        SwitchRow(
+            title = "音量减键当作 Ctrl",
+            detail = "只在终端里生效：按住音量减再按字母",
+            checked = controller.volumeDownAsCtrl,
+            onChange = { controller.setVolumeDownAsCtrl(it) },
+        )
+        SwitchRow(
+            title = "启动动画",
+            detail = "打开面板时播放，点一下可跳过",
+            checked = controller.splashEnabled,
+            onChange = { controller.setSplashEnabled(it) },
+        )
+        ListItem(
+            modifier = Modifier.clickable(enabled = controller.splashEnabled && controller.terminalReady, onClick = {
+                controller.replaySplash()
+                onOpenTerminal()
+            }),
+            headlineContent = { Text("重播启动动画") },
+        )
 
-        item { SectionHeader("高级") }
-        item {
-            SwitchRow(
-                title = "息屏继续运行",
-                detail = "长时间下载或安装时建议开启：息屏后任务继续跑，更耗电",
-                checked = controller.keepAwake,
-                onChange = { controller.setKeepAwake(it) },
-            )
-        }
-        item {
-            SwitchRow(
-                title = "优先使用 Shizuku",
-                detail = "开启后始终由 Shizuku 运行：不支持交互终端，仅在沙箱模式异常时使用",
-                checked = controller.preferShell,
-                onChange = { controller.setPreferShell(it) },
-            )
-        }
-        item { DiagnosticsRow(controller) }
-        item {
-            ListItem(
-                modifier = Modifier.clickable(enabled = !controller.busy && !controller.installing, onClick = onResetClick),
-                headlineContent = { Text("重置运行环境…", color = MaterialTheme.colorScheme.error) },
-            )
-        }
+        SectionHeader("高级")
+        SwitchRow(
+            title = "息屏继续运行",
+            detail = "长时间下载或安装时建议开启：息屏后任务继续跑，更耗电",
+            checked = controller.keepAwake,
+            onChange = { controller.setKeepAwake(it) },
+        )
+        SwitchRow(
+            title = "优先使用 Shizuku",
+            detail = "开启后始终由 Shizuku 运行：不支持交互终端，仅在沙箱模式异常时使用",
+            checked = controller.preferShell,
+            onChange = { controller.setPreferShell(it) },
+        )
+        DiagnosticsRow(controller)
+        ListItem(
+            modifier = Modifier.clickable(enabled = !controller.busy && !controller.installing, onClick = onResetClick),
+            headlineContent = { Text("重置运行环境…", color = MaterialTheme.colorScheme.error) },
+        )
 
-        item { SectionHeader("关于") }
-        item { AboutBlock(controller) }
+        SectionHeader("关于")
+        AboutBlock(controller)
     }
 }
-
 /** 分区标题（M3 列表的 section header，各页签共用）：TitleSmall + 主题色，左右与列表项文字对齐（16dp）。 */
 @Composable
 internal fun SectionHeader(text: String, modifier: Modifier = Modifier) {
@@ -510,6 +498,7 @@ internal fun EmptyNote(text: String) {
 }
 
 /** 开关行：整行可点并与右侧 Switch 联动，读屏软件把它朗读成一个开关。 */
+@NonSkippableComposable
 @Composable
 private fun SwitchRow(title: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     ListItem(
@@ -521,6 +510,7 @@ private fun SwitchRow(title: String, detail: String, checked: Boolean, onChange:
 }
 
 /** 状态结论 + 唯一主操作：安装中 → 进度；未就绪 / 受阻 → 授权或指引；单命令模式 → 说明与入口。 */
+@NonSkippableComposable
 @Composable
 private fun StatusCard(controller: DashboardController, onOpenTerminal: () -> Unit, onOpenPackages: () -> Unit) {
     val info = controller.info
@@ -569,6 +559,7 @@ private fun StatusCard(controller: DashboardController, onOpenTerminal: () -> Un
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    controller.revision.intValue
                     when {
                         ready || degraded -> Button(onClick = onOpenTerminal) { Text("打开终端") }
                         shizuku == ShizukuAuthState.NOT_RUNNING || shizuku == ShizukuAuthState.NOT_INSTALLED ->
@@ -587,6 +578,7 @@ private fun StatusCard(controller: DashboardController, onOpenTerminal: () -> Un
     }
 }
 
+@NonSkippableComposable
 @Composable
 private fun FontSizeStepper(controller: DashboardController) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -611,6 +603,7 @@ private fun FontSizeStepper(controller: DashboardController) {
  * 容器里的 npm 安装、AI 助手等任务会因此莫名中断。平时只占一行（状态 + 一键关闭），
  * 点行展开说明与手动步骤。
  */
+@NonSkippableComposable
 @Composable
 private fun PhantomProcessRow(controller: DashboardController) {
     LaunchedEffect(Unit) { controller.refreshPhantomState() }
@@ -624,6 +617,7 @@ private fun PhantomProcessRow(controller: DashboardController) {
         modifier = Modifier.clickable { showSteps = !showSteps },
         headlineContent = { Text("系统子进程限制") },
         supportingContent = {
+            controller.revision.intValue
             Column {
                 Text(
                     text = when {
@@ -650,6 +644,7 @@ private fun PhantomProcessRow(controller: DashboardController) {
             }
         },
         trailingContent = {
+            controller.revision.intValue
             if (!disabled) {
                 TextButton(
                     onClick = {
@@ -663,6 +658,7 @@ private fun PhantomProcessRow(controller: DashboardController) {
 }
 
 /** 诊断信息（默认折叠）：执行方式 / Shizuku / 内置组件 —— 用人话，不露枚举名与工单号。 */
+@NonSkippableComposable
 @Composable
 private fun DiagnosticsRow(controller: DashboardController) {
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -693,6 +689,8 @@ private fun DiagnosticsRow(controller: DashboardController) {
             },
         )
         AnimatedVisibility(visible = expanded) {
+            // 展开区是独立的重组范围：读一下刷新计数
+            controller.revision.intValue
             Column {
                 ListItem(
                     headlineContent = { Text("执行方式") },
@@ -735,6 +733,7 @@ private fun DiagnosticsRow(controller: DashboardController) {
 }
 
 /** 关于：插件用途、外观同步状态、版本与许可。 */
+@NonSkippableComposable
 @Composable
 private fun AboutBlock(controller: DashboardController) {
     Column(

@@ -19,6 +19,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonSkippableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,8 +36,9 @@ import androidx.compose.ui.unit.dp
  *
  * 打开失败且不会自动恢复时（例如运行环境受阻）显示原因与下一步动作，不再原地转圈。
  */
+@NonSkippableComposable
 @Composable
-internal fun TerminalTab(controller: DashboardController, @Suppress("UNUSED_PARAMETER") frame: Int, onOpenSettings: () -> Unit) {
+internal fun TerminalTab(controller: DashboardController, onOpenSettings: () -> Unit) {
     // 自检占用后台线程（busy）时稍后重试；打开失败（terminalError 非空）时停止自动重试，
     // 由用户点「重试」或去设置页处理后再连。
     LaunchedEffect(controller.busy, controller.terminalReady, controller.terminalError) {
@@ -55,10 +57,12 @@ internal fun TerminalTab(controller: DashboardController, @Suppress("UNUSED_PARA
                 modifier = Modifier.fillMaxSize(),
             )
             val error = controller.terminalError
+            val connectingText = if (controller.installing) "正在安装 ${controller.distro.label}……" else "正在连接 ${controller.distro.label}……"
             when {
                 error != null -> BlockingOverlay(
                     message = error,
                     actions = {
+                        controller.revision.intValue
                         OutlinedButton(onClick = { controller.startTerminal() }, enabled = !controller.busy) { Text("重试") }
                         Button(onClick = onOpenSettings) { Text("查看设置") }
                     },
@@ -75,7 +79,7 @@ internal fun TerminalTab(controller: DashboardController, @Suppress("UNUSED_PARA
                     ) {
                         CircularProgressIndicator()
                         Text(
-                            text = if (controller.installing) "正在安装 ${controller.distro.label}……" else "正在连接 ${controller.distro.label}……",
+                            text = connectingText,
                             modifier = Modifier.padding(top = 12.dp),
                             style = MaterialTheme.typography.bodyMedium,
                         )
@@ -89,6 +93,7 @@ internal fun TerminalTab(controller: DashboardController, @Suppress("UNUSED_PARA
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                controller.revision.intValue
                 OutlinedTextField(
                     value = command,
                     onValueChange = { command = it },

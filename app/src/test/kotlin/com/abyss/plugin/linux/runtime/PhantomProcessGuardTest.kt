@@ -67,6 +67,16 @@ class PhantomProcessGuardTest {
     }
 
     @Test
+    fun `有开机次数时只看开机次数 手动改时间不影响`() {
+        // 同一次开机内，即使墙上时钟被往前拨了很多，也仍是等待重启
+        assertTrue(PhantomProcessGuard.rebootPendingSince(50_000L, 1_000L, 60_000L, 9_000_001_000L, remedyBootCount = 7, nowBootCount = 7))
+        // 开机次数变了 = 重启过
+        assertFalse(PhantomProcessGuard.rebootPendingSince(50_000L, 1_000L, 10_000L, 2_000L, remedyBootCount = 7, nowBootCount = 8))
+        // 任何一边没有开机次数 → 退回时间比对
+        assertTrue(PhantomProcessGuard.rebootPendingSince(50_000L, 1_000L, 60_000L, 2_000L, remedyBootCount = -1, nowBootCount = 8))
+    }
+
+    @Test
     fun `关闭后没有重启就一直显示等待重启`() {
         // 关闭时：开机 10 小时、墙上时钟 T；稍后（没重启）开机计时与墙上时钟走过同样的时间
         val uptime = 10 * 3_600_000L

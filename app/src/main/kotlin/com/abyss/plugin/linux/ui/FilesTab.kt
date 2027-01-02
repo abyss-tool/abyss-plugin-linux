@@ -34,6 +34,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.NonSkippableComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,8 +59,9 @@ import androidx.compose.ui.unit.dp
  * 布局（M3）：顶部一行是路径（进入子目录后左侧出现「上一级」）与刷新；文件列表通栏铺满，
  * 每行带目录 / 文件图标，更多操作在行尾菜单里；右下角的「+」负责导入文件与新建目录。
  */
+@NonSkippableComposable
 @Composable
-internal fun FilesTab(controller: DashboardController, @Suppress("UNUSED_PARAMETER") frame: Int) {
+internal fun FilesTab(controller: DashboardController) {
     LaunchedEffect(Unit) {
         if (!controller.fileBusy && controller.fileEntries.isEmpty()) controller.openDirectory("")
     }
@@ -79,7 +81,8 @@ internal fun FilesTab(controller: DashboardController, @Suppress("UNUSED_PARAMET
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNullOrEmpty()) return@rememberLauncherForActivityResult
         val pairs = uris.map { it to it.displayName(context) }
-        val clashes = pairs.map { it.second }.filter { name -> controller.fileEntries.any { it.name == name } }
+        // 与导入时用同一条文件名清洗规则判断「同名」
+        val clashes = pairs.map { controller.sanitizeFileName(it.second) }.filter { name -> controller.fileEntries.any { it.name == name } }
         if (clashes.isEmpty()) {
             controller.importFiles(pairs.map { it.first }, pairs.map { it.second })
         } else {
@@ -123,6 +126,8 @@ internal fun FilesTab(controller: DashboardController, @Suppress("UNUSED_PARAMET
 
             LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 items(controller.fileEntries, key = { "${it.isDirectory}:${it.name}" }) { entry ->
+                    // 列表项各自是重组范围：读一下刷新计数，控制器字段变了这一行才会重组
+                    controller.revision.intValue
                     val relative = joinRelative(controller.fileCwd, entry.name)
                     ListItem(
                         modifier = Modifier.clickable(enabled = !controller.fileBusy) {
@@ -138,6 +143,7 @@ internal fun FilesTab(controller: DashboardController, @Suppress("UNUSED_PARAMET
                         headlineContent = { Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         supportingContent = { Text(if (entry.isDirectory) "目录" else formatBytes(entry.sizeBytes)) },
                         trailingContent = {
+                            controller.revision.intValue
                             Box {
                                 IconButton(onClick = { menuFor = entry.name }, enabled = !controller.fileBusy) {
                                     Icon(Icons.Filled.MoreVert, contentDescription = "更多操作")
@@ -225,7 +231,7 @@ internal fun FilesTab(controller: DashboardController, @Suppress("UNUSED_PARAMET
     }
 
     if (pendingImport.isNotEmpty()) {
-        val clashes = pendingImport.map { it.second }.filter { name -> controller.fileEntries.any { it.name == name } }
+        val clashes = pendingImport.map { controller.sanitizeFileName(it.second) }.filter { name -> controller.fileEntries.any { it.name == name } }
         AlertDialog(
             onDismissRequest = { pendingImport = emptyList() },
             title = { Text("替换同名文件？") },

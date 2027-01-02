@@ -87,6 +87,13 @@ internal class RuntimePrefs(context: Context) {
             prefs.edit().putLong(KEY_PHANTOM_REMEDY_WALL, value).apply()
         }
 
+    /** 关闭子进程限制时的开机次数（Settings.Global.BOOT_COUNT；-1 = 没有记录）。 */
+    var phantomRemedyBootCount: Int
+        get() = prefs.getInt(KEY_PHANTOM_REMEDY_BOOT, -1)
+        set(value) {
+            prefs.edit().putInt(KEY_PHANTOM_REMEDY_BOOT, value).apply()
+        }
+
     companion object {
         const val FILE_NAME: String = "abyss_linux_runtime"
         const val KEY_MIRROR: String = "mirror"
@@ -99,6 +106,7 @@ internal class RuntimePrefs(context: Context) {
         const val KEY_VOLUME_CTRL: String = "volume_down_ctrl"
         const val KEY_PHANTOM_REMEDY_UPTIME: String = "phantom_remedy_uptime_ms"
         const val KEY_PHANTOM_REMEDY_WALL: String = "phantom_remedy_wall_ms"
+        const val KEY_PHANTOM_REMEDY_BOOT: String = "phantom_remedy_boot_count"
         const val DEFAULT_FONT_SIZE_SP: Float = 13f
     }
 }
