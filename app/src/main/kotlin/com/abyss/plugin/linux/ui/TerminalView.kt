@@ -536,13 +536,13 @@ class TerminalView(context: Context) : View(context) {
     private fun showLinkMenu(url: String, lineText: String, x: Float, y: Float) {
         val target = host ?: return
         val items = arrayOf("打开链接", "复制链接", "复制整行")
-        val popup = ListPopupWindow(context).apply {
-            anchorView = this@TerminalView
-            setAdapter(ArrayAdapter(context, android.R.layout.simple_list_item_1, items))
-            isModal = true
-            setX(x.toInt())
-            setY(y.toInt())
-        }
+        val popup = ListPopupWindow(context)
+        popup.anchorView = this@TerminalView
+        popup.setAdapter(ArrayAdapter(context, android.R.layout.simple_list_item_1, items))
+        popup.isModal = true
+        // 显式以弹窗为接收者调用：在 apply {} 里会解析到外层 View.setX(Float)
+        popup.setX(x.toInt())
+        popup.setY(y.toInt())
         popup.setOnItemClickListener { _, _, position, _ ->
             popup.dismiss()
             when (position) {
