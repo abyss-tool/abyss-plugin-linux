@@ -64,6 +64,18 @@ object VerifiedPayload {
         return false
     }
 
+    /**
+     * 与 [stage] 相同，但接受多个等价形态的摘要（例如同一根文件系统的 gzip 与纯 tar 两种
+     * 打包）；命中任一即视为完整。返回命中的那个摘要（小写），都不命中则删除 [target] 返回 null。
+     */
+    fun stageAny(source: InputStream, target: File, acceptableSha256: Set<String>): String? {
+        val actual = copyAndHash(source, target)
+        val hit = acceptableSha256.firstOrNull { actual.equals(it.normalizeDigest(), ignoreCase = true) }
+        if (hit != null) return actual
+        target.delete()
+        return null
+    }
+
     private fun newDigest(): MessageDigest =
         try {
             MessageDigest.getInstance("SHA-256")

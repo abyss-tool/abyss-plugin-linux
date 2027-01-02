@@ -2,6 +2,7 @@ package com.abyss.plugin.linux.asset
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -158,6 +159,23 @@ class VerifiedPayloadTest {
 
         assertEquals(VerifiedPayload.copyAndHash(ByteArrayInputStream(payload), File(tmp.newFolder(), "b2")), VerifiedPayload.sha256Hex(target))
     }
+
+
+    @Test
+    fun `同一内容的两种打包形态各按各的摘要通过 其它内容拒绝`() {
+        val target = tmp.newFolder("stage").resolve("payload.bin")
+        val payload = "rootfs-bytes".toByteArray()
+        val acceptable = setOf(sha256Of(payload), "0".repeat(64))
+        val hit = VerifiedPayload.stageAny(ByteArrayInputStream(payload), target, acceptable)
+        assertEquals(sha256Of(payload), hit)
+        val other = VerifiedPayload.stageAny(ByteArrayInputStream("something-else".toByteArray()), target, acceptable)
+        assertNull(other)
+        assertFalse(target.exists())
+    }
+
+    private fun sha256Of(bytes: ByteArray): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
 }
 
 /** 测试用 tar 构造器（与 TarExtractorTest 同款，独立复制以免测试类相互依赖）。 */

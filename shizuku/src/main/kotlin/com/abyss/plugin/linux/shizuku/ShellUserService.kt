@@ -182,14 +182,16 @@ class ShellUserService : IShellService.Stub() {
             if (!staging.mkdirs()) throw IOException("无法创建根文件系统暂存目录")
             // 先校验、后解包（与应用沙箱宿主同一套助手）：摘要命中钉死值才允许解包，
             // 不再依赖 gzip 预读缓冲「恰好」读到文件尾来算整包摘要。
+            // 入包形态可能是 gzip 也可能是纯 tar：两种摘要任一命中即完整，解包按文件头识别
             val verified = zip.getInputStream(rootfsEntry).use { input ->
-                VerifiedPayload.stage(input, stagedArchive, rootfsSha256)
+                VerifiedPayload.stageAny(input, stagedArchive, BundledAssets.ROOTFS_DIGESTS + rootfsSha256) != null
             }
             if (!verified) {
+                stagedArchive.delete()
                 staging.deleteRecursively()
                 throw SecurityException("根文件系统整包哈希不符")
             }
-            FileInputStream(stagedArchive).use { archive -> TarExtractor.extractGzip(archive, staging) }
+            FileInputStream(stagedArchive).use { archive -> TarExtractor.extractAuto(archive, staging) }
             writeText(File(staging, "etc/apk/repositories"), repositories)
             if (!File(staging, "etc/resolv.conf").exists()) {
                 writeText(File(staging, "etc/resolv.conf"), RESOLV_CONF)

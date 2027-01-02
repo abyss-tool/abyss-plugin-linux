@@ -20,6 +20,28 @@ class TarExtractorTest {
     val tmp = TemporaryFolder()
 
     @Test
+    fun `自动识别 gzip 与纯 tar 两种形态 线上发布包曾是纯 tar`() {
+        val tar = TarBuilder().apply {
+            entry("etc", type = '5')
+            entry("etc/hostname", content = "abyss\n".toByteArray())
+        }.finish()
+        val gzRoot = tmp.newFolder("gz")
+        val plainRoot = tmp.newFolder("plain")
+        val gz = TarExtractor.extractAuto(gzip(tar), gzRoot)
+        val plain = TarExtractor.extractAuto(ByteArrayInputStream(tar), plainRoot)
+        assertEquals(gz.files, plain.files)
+        assertEquals("abyss\n", File(plainRoot, "etc/hostname").readText())
+        assertEquals("abyss\n", File(gzRoot, "etc/hostname").readText())
+    }
+
+    @Test
+    fun `既不是 gzip 也不是 tar 的内容拒绝解包`() {
+        assertThrows(java.io.IOException::class.java) {
+            TarExtractor.extractAuto(ByteArrayInputStream("<html>Not Found</html>".toByteArray()), tmp.newFolder("x"))
+        }
+    }
+
+    @Test
     fun `普通文件 目录 符号链接与可执行位`() {
         val tar = TarBuilder().apply {
             entry("etc", type = '5')

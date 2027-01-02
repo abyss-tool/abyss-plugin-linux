@@ -87,12 +87,13 @@ internal class PayloadInstaller(private val context: Context, private val paths:
             val name = BundledAssets.resolveRootfsFileName(context.assets.list("rootfs").orEmpty().toList())
                 ?: return Install.Failed("E_ASSET_INDEX_BAD", "APK 内找不到根文件系统资产")
             val verified = context.assets.open("rootfs/$name").use { input ->
-                VerifiedPayload.stage(input, stagedArchive, BundledAssets.ROOTFS_SHA256)
+                VerifiedPayload.stageAny(input, stagedArchive, BundledAssets.ROOTFS_DIGESTS) != null
             }
             if (!verified) {
+                stagedArchive.delete()
                 return Install.Failed("E_ASSET_WHOLE_HASH", "根文件系统整包哈希不符，已拒绝安装（APK 可能已损坏，请重装插件）")
             }
-            FileInputStream(stagedArchive).use { archive -> TarExtractor.extractGzip(archive, staging) }
+            FileInputStream(stagedArchive).use { archive -> TarExtractor.extractAuto(archive, staging) }
             writeText(File(staging, "etc/apk/repositories"), repositories)
             if (!File(staging, "etc/resolv.conf").exists()) {
                 writeText(File(staging, "etc/resolv.conf"), RESOLV_CONF)
