@@ -1,10 +1,11 @@
 package com.abyss.plugin.linux.ui
 
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -17,9 +18,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.abyss.plugin.linux.session.TerminalEmulator
@@ -36,6 +36,7 @@ import com.abyss.plugin.linux.session.TerminalInput
 internal fun TerminalScreen(
     controller: DashboardController,
     inputEnabled: Boolean = true,
+    volumeDownAsCtrl: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -45,7 +46,6 @@ internal fun TerminalScreen(
     val view = remember { TerminalView(context) }
     var ctrlLatched by remember { mutableStateOf(false) }
     var altLatched by remember { mutableStateOf(false) }
-    val clipboard = LocalClipboardManager.current
     // 动画落幕后自动获得焦点：外接键盘可以直接敲，不必先点一下画面（软键盘仍由点按唤出）
     LaunchedEffect(controller.splashPlaying) {
         if (!controller.splashPlaying) view.requestFocus()
@@ -65,27 +65,19 @@ internal fun TerminalScreen(
         modifier = modifier.fillMaxSize(),
         update = { bound ->
             bound.setKeyboardEnabled(inputEnabled)
+            bound.volumeDownAsCtrl = volumeDownAsCtrl
             bound.bind(controller, foreground, background, controller.fontSizeSp)
         },
     )
 
+    // 单命令模式（宿主不支持交互终端）下附加键没有用，不显示
     ExtraKeysRow(
+        enabled = inputEnabled,
         ctrlLatched = ctrlLatched,
         altLatched = altLatched,
         onCtrlToggle = { view.toggleCtrlLatch() },
         onAltToggle = { view.toggleAltLatch() },
         onKey = { key -> controller.sendKey(key) },
-        onPaste = { text -> controller.paste(text) },
-        clipboardText = { clipboard.getText()?.text.orEmpty() },
-        onCopyScreen = {
-            val text = synchronized(controller.terminal) {
-                controller.terminal.screenLines().joinToString("\n") { it.plainText() }
-            }
-            if (text.isNotBlank()) {
-                clipboard.setText(AnnotatedString(text))
-                controller.postMessage("已复制当前屏幕")
-            }
-        },
     )
 }
 
@@ -103,52 +95,59 @@ internal fun TerminalEmulator.Line.plainText(): String {
     return builder.toString().trimEnd()
 }
 
-/** 附加按键栏：ESC / Tab / Ctrl 锁存 / Alt 锁存 / 方向键 / 翻页 / 常用符号 / 粘贴 / 复制屏。 */
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * 附加按键栏：固定两行、每键等宽（与 Termux 的默认布局一致，方向键不用横向滑动去找）。
+ * 第一行 ESC / - / HOME / ↑ / END / PgUp，第二行 TAB / Ctrl / Alt / ← / ↓ / → / PgDn；
+ * 粘贴与复制在终端的长按菜单里。
+ */
 @Composable
 private fun ExtraKeysRow(
+    enabled: Boolean,
     ctrlLatched: Boolean,
     altLatched: Boolean,
     onCtrlToggle: () -> Unit,
     onAltToggle: () -> Unit,
     onKey: (String) -> Unit,
-    onPaste: (String) -> Unit,
-    clipboardText: () -> String,
-    onCopyScreen: () -> Unit,
 ) {
-    Row(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-        KeyCap("ESC") { onKey(TerminalInput.ESC) }
-        KeyCap("TAB") { onKey(TerminalInput.TAB) }
-        KeyCap("CTRL", active = ctrlLatched, onClick = onCtrlToggle)
-        KeyCap("ALT", active = altLatched, onClick = onAltToggle)
-        KeyCap("^C") { onKey(TerminalInput.ctrl('C') ?: TerminalInput.ESC) }
-        KeyCap("←") { onKey(TerminalInput.arrowKey('D')) }
-        KeyCap("↑") { onKey(TerminalInput.arrowKey('A')) }
-        KeyCap("↓") { onKey(TerminalInput.arrowKey('B')) }
-        KeyCap("→") { onKey(TerminalInput.arrowKey('C')) }
-        KeyCap("HOME") { onKey(TerminalInput.HOME_KEY) }
-        KeyCap("END") { onKey(TerminalInput.END_KEY) }
-        KeyCap("PGUP") { onKey(TerminalInput.PAGE_UP) }
-        KeyCap("PGDN") { onKey(TerminalInput.PAGE_DOWN) }
-        KeyCap("/") { onKey("/") }
-        KeyCap("-") { onKey("-") }
-        KeyCap("|") { onKey("|") }
-        KeyCap("粘贴") { onPaste(clipboardText()) }
-        KeyCap("复制屏") { onCopyScreen() }
+    if (!enabled) return
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            KeyCap("ESC", Modifier.weight(1f)) { onKey(TerminalInput.ESC) }
+            KeyCap("-", Modifier.weight(1f)) { onKey("-") }
+            KeyCap("HOME", Modifier.weight(1f)) { onKey(TerminalInput.HOME_KEY) }
+            KeyCap("↑", Modifier.weight(1f)) { onKey(TerminalInput.arrowKey('A')) }
+            KeyCap("END", Modifier.weight(1f)) { onKey(TerminalInput.END_KEY) }
+            KeyCap("PGUP", Modifier.weight(1f)) { onKey(TerminalInput.PAGE_UP) }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            KeyCap("TAB", Modifier.weight(1f)) { onKey(TerminalInput.TAB) }
+            KeyCap("CTRL", Modifier.weight(1f), active = ctrlLatched, onClick = onCtrlToggle)
+            KeyCap("ALT", Modifier.weight(1f), active = altLatched, onClick = onAltToggle)
+            KeyCap("←", Modifier.weight(1f)) { onKey(TerminalInput.arrowKey('D')) }
+            KeyCap("↓", Modifier.weight(1f)) { onKey(TerminalInput.arrowKey('B')) }
+            KeyCap("→", Modifier.weight(1f)) { onKey(TerminalInput.arrowKey('C')) }
+            KeyCap("PGDN", Modifier.weight(1f)) { onKey(TerminalInput.PAGE_DOWN) }
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun KeyCap(label: String, active: Boolean = false, onClick: () -> Unit) {
+private fun KeyCap(label: String, modifier: Modifier = Modifier, active: Boolean = false, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
+        modifier = modifier,
         shape = MaterialTheme.shapes.small,
         color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
     ) {
         Text(
             text = label,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
             style = MaterialTheme.typography.labelLarge,
         )
     }

@@ -59,6 +59,28 @@ internal object PhantomProcessGuard {
         else -> State.UNKNOWN
     }
 
+    /** 开机计时与墙上时钟的正常漂移上限；超过它就说明中间重启过。 */
+    const val REBOOT_SLACK_MS: Long = 30_000L
+
+    /**
+     * 「已关闭、等待重启生效」是否仍然成立。
+     *
+     * 关闭时记下开机计时（[android.os.SystemClock.elapsedRealtime]，重启归零）与墙上时钟；两者此刻
+     * 相对记录值的增量在没重启时几乎相等，重启过则墙上时钟多走出一段关机时间。
+     * 没有记录（任一为 0）→ 不存在待生效的变更。
+     */
+    fun rebootPendingSince(
+        remedyUptimeMs: Long,
+        remedyWallMs: Long,
+        nowUptimeMs: Long,
+        nowWallMs: Long,
+    ): Boolean {
+        if (remedyUptimeMs <= 0L || remedyWallMs <= 0L) return false
+        val wallDelta = nowWallMs - remedyWallMs
+        val uptimeDelta = nowUptimeMs - remedyUptimeMs
+        return wallDelta - uptimeDelta <= REBOOT_SLACK_MS
+    }
+
     /** 面板上的手动操作说明（没有 Shizuku 时给用户照着做）。 */
     fun manualSteps(sdk: Int): List<String> {
         val steps = ArrayList<String>()

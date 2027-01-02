@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.os.SystemClock
 import com.abyss.plugin.linux.asset.ApkMirror
 import com.abyss.plugin.linux.asset.BundledAssets
 import com.abyss.plugin.linux.asset.Distro
@@ -96,6 +97,39 @@ internal class RuntimeKernel private constructor(private val app: Application) {
             applyWakeLock()
         }
 
+    init {
+        applyWakeLock()
+    }
+
+    /** 音量减键在终端里当 Ctrl 用（持久化，默认开）。 */
+    @Volatile
+    var volumeDownAsCtrl: Boolean = prefs.volumeDownAsCtrl
+        set(value) {
+            field = value
+            prefs.volumeDownAsCtrl = value
+        }
+
+    /**
+     * 子进程限制已关闭、但还在等重启生效。进程被系统回收后依然记得（持久化），
+     * 重启过一次就自动视为已生效（判定见 [PhantomProcessGuard.rebootPendingSince]）。
+     */
+    var phantomRebootPending: Boolean
+        get() = PhantomProcessGuard.rebootPendingSince(
+            remedyUptimeMs = prefs.phantomRemedyUptimeMs,
+            remedyWallMs = prefs.phantomRemedyWallMs,
+            nowUptimeMs = SystemClock.elapsedRealtime(),
+            nowWallMs = System.currentTimeMillis(),
+        )
+        set(value) {
+            if (value) {
+                prefs.phantomRemedyUptimeMs = SystemClock.elapsedRealtime()
+                prefs.phantomRemedyWallMs = System.currentTimeMillis()
+            } else {
+                prefs.phantomRemedyUptimeMs = 0L
+                prefs.phantomRemedyWallMs = 0L
+            }
+        }
+
     private var wakeLock: PowerManager.WakeLock? = null
     private val shellCommandCounter = AtomicInteger()
 
@@ -180,9 +214,9 @@ internal class RuntimeKernel private constructor(private val app: Application) {
     }
 
     /** 重置运行环境：关闭全部会话并删除已解包的引擎与根文件系统（下次启动重新解包并校验）。 */
-    fun resetEnvironment() {
+    fun resetEnvironment(keepWorkspace: Boolean = false) {
         sessions.values.toList().forEach { it.shutdown("重置运行环境") }
-        paths.reset()
+        paths.reset(keepWorkspace)
         // ADB shell 宿主部署在 /data/local/tmp 的同一份载荷一并清理（不可用时静默跳过：
         // 该目录只在本机沙箱不可用时才会被创建）。
         runCatching { shellService()?.remove(ShellUserService.SHELL_BASE) }

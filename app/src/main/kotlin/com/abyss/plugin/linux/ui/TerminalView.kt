@@ -1,5 +1,7 @@
 package com.abyss.plugin.linux.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -19,6 +21,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.OverScroller
 import android.widget.ArrayAdapter
 import android.widget.ListPopupWindow
+import android.widget.Toast
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.abyss.plugin.linux.session.TerminalEmulator
@@ -193,15 +196,10 @@ class TerminalView(context: Context) : View(context) {
             val target = host ?: return
             val row = (e.y / cellHeight).toInt()
             val text = lineTextAt(row)
-            // 长按在网址上（或一条只有一个网址的逻辑行上）：弹出 打开 / 复制
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            // 长按在网址上（或一条只有一个网址的逻辑行上）：打开 / 复制链接；其余位置弹通用菜单
             val link = linkAt(row, (e.x / cellWidth).toInt())
-            if (link != null) {
-                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                showLinkMenu(link, text, e.x, e.y)
-            } else if (text.isNotBlank()) {
-                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                target.onLineCopied(text)
-            }
+            if (link != null) showLinkMenu(link, text, e.x, e.y) else showContextMenu(text, e.x, e.y)
         }
     })
 
@@ -556,6 +554,49 @@ class TerminalView(context: Context) : View(context) {
         runCatching { popup.show() }
     }
 
+    /**
+     * 长按菜单（与成熟终端应用一致）：复制整行 / 粘贴 / 复制当前屏幕。
+     * 剪贴板为空、屏幕为空时用 Toast 说明，不做无声的失败。
+     */
+    private fun showContextMenu(lineText: String, x: Float, y: Float) {
+        val target = host ?: return
+        val hasLine = lineText.isNotBlank()
+        val items = (if (hasLine) listOf(MENU_COPY_LINE) else emptyList()) + listOf(MENU_PASTE, MENU_COPY_SCREEN)
+        val popup = ListPopupWindow(context)
+        popup.anchorView = this@TerminalView
+        popup.setAdapter(ArrayAdapter(context, android.R.layout.simple_list_item_1, items))
+        popup.isModal = true
+        popup.setHorizontalOffset(x.toInt())
+        popup.setVerticalOffset(y.toInt())
+        popup.setOnItemClickListener { _, _, position, _ ->
+            popup.dismiss()
+            when (items[position]) {
+                MENU_COPY_LINE -> target.onLineCopied(lineText)
+                MENU_PASTE -> {
+                    val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
+                    val text = clip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                    if (text.isEmpty()) {
+                        Toast.makeText(context, "剪贴板是空的", Toast.LENGTH_SHORT).show()
+                    } else {
+                        target.paste(text)
+                    }
+                }
+                else -> {
+                    val text = synchronized(target.emulator) {
+                        target.emulator.screenLines().joinToString("\n") { it.plainText() }
+                    }
+                    if (text.isBlank()) {
+                        Toast.makeText(context, "屏幕上没有可复制的内容", Toast.LENGTH_SHORT).show()
+                    } else {
+                        context.getSystemService(ClipboardManager::class.java)
+                            ?.setPrimaryClip(ClipData.newPlainText("terminal", text))
+                    }
+                }
+            }
+        }
+        runCatching { popup.show() }
+    }
+
     // ── 触摸 ───────────────────────────────────────────────────────────
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -759,14 +800,24 @@ class TerminalView(context: Context) : View(context) {
         syncLatches()
     }
 
+    /** 音量减键当 Ctrl 用（Termux 的惯例，可在设置里关闭）：按住音量减再按字母即 Ctrl+字母。 */
+    var volumeDownAsCtrl: Boolean = false
+
+    /** 音量减键正被按住：期间的按键都带 Ctrl。 */
+    private var volumeCtrl = false
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (volumeDownAsCtrl && keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            volumeCtrl = true
+            return true
+        }
         val target = host ?: return super.onKeyDown(keyCode, event)
         if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
             keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_MUTE
         ) {
             return super.onKeyDown(keyCode, event)
         }
-        val ctrl = event.isCtrlPressed || ctrlLatched
+        val ctrl = event.isCtrlPressed || ctrlLatched || volumeCtrl
         val alt = event.isAltPressed || altLatched
         val shift = event.isShiftPressed
         if (ctrlLatched || altLatched) {
@@ -821,6 +872,11 @@ class TerminalView(context: Context) : View(context) {
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        // 音量减键当 Ctrl：抬起时结束这一次 Ctrl
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && volumeCtrl) {
+            volumeCtrl = false
+            return true
+        }
         // onKeyDown 处理过的键，抬起时同样消费，避免系统再做一次默认处理
         if (host != null && keyCode in HANDLED_KEYS) return true
         return super.onKeyUp(keyCode, event)
@@ -837,6 +893,10 @@ class TerminalView(context: Context) : View(context) {
 
         /** 惯性滚动初速度缩放（过快会一下翻到底）。 */
         private const val FLING_SCALE = 0.25f
+
+        private const val MENU_COPY_LINE = "复制整行"
+        private const val MENU_PASTE = "粘贴"
+        private const val MENU_COPY_SCREEN = "复制当前屏幕"
 
         /** onKeyDown 处理过的键（onKeyUp 同样消费，避免系统再处理一遍）。 */
         private val HANDLED_KEYS = (KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_CENTER).toSet() +

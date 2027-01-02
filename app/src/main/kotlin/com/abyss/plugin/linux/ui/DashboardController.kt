@@ -204,7 +204,14 @@ internal class DashboardController(
 
     /** 安装内置组件并做一次宿主自检。 */
     fun prepare() = launch {
-        kernel.prepare()?.let { return@launch fail(it.message) }
+        installing = true
+        installFailure = null
+        val failure = kernel.prepare()
+        installing = false
+        failure?.let {
+            installFailure = it.code to it.message
+            return@launch fail(it.message)
+        }
         decision = kernel.decideHost(force = true)
         terminalError = null
         message = ""
@@ -228,19 +235,41 @@ internal class DashboardController(
     /** 安装进度（阶段文案 + 百分比）；null = 没有安装在进行。 */
     val installProgress: Pair<String, Int>? get() = kernel.installProgress
 
+    /** 是否正在安装 / 重装系统（区别于刷新、重新检测等其它忙碌状态）。 */
+    @Volatile
+    var installing: Boolean = false
+        private set
+
+    /** 最近一次安装失败的原因（用于给出准确的下一步）；null = 无。 */
+    @Volatile
+    var installFailure: Pair<String, String>? = null
+        private set
+
     /**
      * 切换 Linux 发行版：清除现有运行环境并按新发行版重新安装（工作区文件保留在会话目录里，
      * 随新系统一起继续可用；容器内已安装的软件会被清空）。
      */
     fun switchDistro(target: Distro) = launch {
+        if (target == Distro.UBUNTU && decision?.level == EngineProbe.Level.SHELL) {
+            return@launch fail("当前设备只能通过 Shizuku 运行 Linux 引擎，这种执行方式暂不支持 Ubuntu；已保留现有的 ${distro.label}")
+        }
         closeTerminal()
         closeLocalSession()
         kernel.setDistro(target)
-        kernel.resetEnvironment()
+        // 只换系统、不动工作区：用户导入与编辑的文件随新系统继续可用
+        kernel.resetEnvironment(keepWorkspace = true)
+        resetListsForDistro()
         decision = null
         terminalError = null
+        installing = true
+        installFailure = null
         message = "正在安装 ${target.label}"
-        kernel.prepare()?.let { return@launch fail(it.message) }
+        val switchFailure = kernel.prepare()
+        installing = false
+        switchFailure?.let {
+            installFailure = it.code to it.message
+            return@launch fail(it.message)
+        }
         decision = kernel.decideHost(force = true)
         message = ""
         info = kernel.snapshot()
@@ -258,7 +287,7 @@ internal class DashboardController(
     fun setMirror(next: ApkMirror) {
         mirror = next
         kernel.mirror = next
-        message = "apk 镜像已切换为${next.label}，下次安装软件包时生效"
+        message = "软件源已切换为${next.label}，下次安装软件包时生效"
         notifyChanged()
     }
 
@@ -304,6 +333,17 @@ internal class DashboardController(
     var keepAwake: Boolean = kernel.keepAwake
         private set
 
+    /** 音量减键在终端里当 Ctrl 用（默认开）。 */
+    @Volatile
+    var volumeDownAsCtrl: Boolean = kernel.volumeDownAsCtrl
+        private set
+
+    fun setVolumeDownAsCtrl(value: Boolean) {
+        kernel.volumeDownAsCtrl = value
+        volumeDownAsCtrl = kernel.volumeDownAsCtrl
+        postMessage(if (value) "音量减键 = Ctrl（终端内）" else "音量减键恢复为调节音量")
+    }
+
     /** 息屏时保持 CPU 运行：开关即持有 / 释放部分唤醒锁（只保持 CPU，不点亮屏幕）。 */
     fun setKeepAwake(value: Boolean) {
         kernel.keepAwake = value
@@ -332,6 +372,11 @@ internal class DashboardController(
     var shizukuGranted: Boolean = ShizukuBridge.granted()
         private set
 
+    /** 子进程限制已关闭、还在等重启生效（此时界面不能显示成「已关闭」）。 */
+    @Volatile
+    var phantomRebootPending: Boolean = kernel.phantomRebootPending
+        private set
+
     /** 没有 Shizuku 时的手动关闭步骤（随 Android 版本变化）。 */
     fun phantomManualSteps(): List<String> = PhantomProcessGuard.manualSteps(sdkInt)
 
@@ -340,6 +385,8 @@ internal class DashboardController(
         if (!phantomApplicable || phantomBusy) return
         launchQuiet {
             shizukuGranted = ShizukuBridge.granted()
+            // 重启过之后「等待重启」自然结束
+            phantomRebootPending = kernel.phantomRebootPending
             val raw = kernel.runShellCommand(PhantomProcessGuard.checkArgv())
             phantomState = raw?.let { PhantomProcessGuard.stateOf(it) } ?: PhantomProcessGuard.State.UNKNOWN
         }
@@ -355,10 +402,12 @@ internal class DashboardController(
             }
             if (failed == null) {
                 phantomState = PhantomProcessGuard.State.DISABLED
+                kernel.phantomRebootPending = true
+                phantomRebootPending = true
                 postMessage("已关闭系统的子进程限制，重启手机后生效")
             } else {
                 phantomState = PhantomProcessGuard.State.UNKNOWN
-                postMessage("执行失败：请确认 Shizuku 正在运行并已授权，或按「手动关闭」的步骤操作")
+                postMessage("执行失败：请确认 Shizuku 正在运行并已授权，或点开这一行按手动步骤操作")
             }
         }
     }
@@ -463,7 +512,7 @@ internal class DashboardController(
             if (banner && generation == terminalGeneration && TerminalSplash.fits(terminal.cols, terminal.rows)) {
                 synchronized(terminal) {
                     val layout = TerminalSplash.Layout(terminal.cols, terminal.rows)
-                    terminal.feed(TerminalSplash.end(layout, SPLASH_SUBTITLE) + TerminalSplash.newline())
+                    terminal.feed(TerminalSplash.end(layout, "${distro.label} · $SPLASH_SUBTITLE") + TerminalSplash.newline())
                 }
             }
             val text = held.toString()
@@ -489,10 +538,18 @@ internal class DashboardController(
         closeTerminal()
         closeLocalSession()
         kernel.resetEnvironment()
+        resetListsForDistro()
         decision = null
         terminalError = null
-        message = "已清除运行环境，正在重新安装内置组件"
-        kernel.prepare()?.let { return@launch fail(it.message) }
+        installing = true
+        installFailure = null
+        message = "已清除系统，正在重新安装"
+        val failure = kernel.prepare()
+        installing = false
+        failure?.let {
+            installFailure = it.code to it.message
+            return@launch fail(it.message)
+        }
         decision = kernel.decideHost(force = true)
         message = decision?.humanMessage.orEmpty()
         info = kernel.snapshot()
@@ -887,7 +944,8 @@ internal class DashboardController(
 
     fun installPackage(name: String) = launchPackage("安装 $name") {
         val result = execLocal(
-            listOf("apk", "add", "--no-progress", name),
+            commands.install(listOf(name)),
+            env = commands.env,
             timeoutSec = PKG_INSTALL_TIMEOUT_SEC,
             onChunk = { text, _ -> appendPackageLog(text) },
         )
@@ -902,7 +960,8 @@ internal class DashboardController(
 
     fun uninstallPackage(name: String) = launchPackage("卸载 $name") {
         val result = execLocal(
-            listOf("apk", "del", "--no-progress", name),
+            commands.remove(listOf(name)),
+            env = commands.env,
             timeoutSec = PKG_INSTALL_TIMEOUT_SEC,
             onChunk = { text, _ -> appendPackageLog(text) },
         )
@@ -933,7 +992,11 @@ internal class DashboardController(
     }
 
     private fun launchPackage(action: String, block: () -> Unit) {
-        if (packageBusy) return
+        if (packageBusy) {
+            // 不悄悄丢掉这次点击：告诉用户上一个操作还没结束
+            postMessage("「${packageAction.ifBlank { "上一个操作" }}」还在进行，等它结束再试")
+            return
+        }
         packageBusy = true
         packageAction = action
         packageLog = ""
@@ -1057,10 +1120,21 @@ internal class DashboardController(
     }
 
     /** 在容器里跑一段脚本并把输出流进日志区（清理缓存 / 切换 npm 源等小动作）。 */
-    fun runScript(action: String, script: String, doneText: String) = launchPackage(action) {
+    /**
+     * 在容器里跑一段脚本（软件包页显示日志）。[notify] = true 时结果同时经面板提示条反馈
+     * （设置页里触发的操作看不到软件包页的日志）。
+     */
+    fun runScript(
+        action: String,
+        script: String,
+        doneText: String,
+        env: Map<String, String> = emptyMap(),
+        notify: Boolean = false,
+    ) = launchPackage(action) {
         val result = execLocal(
             listOf("/bin/sh", "-c", script),
             timeoutSec = PKG_INSTALL_TIMEOUT_SEC,
+            env = env,
             onChunk = { text, _ -> appendPackageLog(text) },
         )
         packageLog = if (result.exitCode == 0) {
@@ -1069,9 +1143,20 @@ internal class DashboardController(
             "${action}失败（退出码 ${result.exitCode}）：${(result.error + result.output).trim().takeLast(MAX_LOG_CHARS)}"
         }
         if (result.exitCode == 0) refreshStorage()
+        if (notify) {
+            postMessage(if (result.exitCode == 0) doneText else packageLog.lineSequence().lastOrNull().orEmpty().take(160))
+        }
     }
 
-    fun cleanApkCache() = runScript("清理下载缓存", SuiteCatalog.cacheCleanScript, "没有可清理的下载缓存")
+    /** 清理当前发行版的软件包下载缓存（apk cache clean / apt-get clean），不动已安装的软件。 */
+    fun cleanPackageCache() =
+        runScript(
+            action = "清理下载缓存",
+            script = SuiteCatalog.cacheCleanScript(distro),
+            doneText = "已清理软件包下载缓存",
+            env = commands.env,
+            notify = true,
+        )
 
     /** 切换 npm 源（国内镜像 / 官方源）；没装 npm 时脚本会给出提示。 */
     fun setNpmRegistry(mirror: Boolean) = runScript(
@@ -1296,7 +1381,24 @@ internal class DashboardController(
     private fun humanize(e: RuntimeException): String {
         val message = e.message ?: return e.javaClass.simpleName
         val code = Regex("^\\[([A-Z_]+)]\\s*").find(message)?.groupValues?.get(1)
+        if (code == "E_DISTRO_HOST_UNSUPPORTED") {
+            return "当前设备只能通过 Shizuku 运行 Linux 引擎，这种执行方式暂不支持 Ubuntu；请在设置里切回 Alpine"
+        }
         return if (code != null) AbyssErrorCodes.hintFor(code) else message
+    }
+
+    /** 换了发行版：上一套系统里读到的软件包、套件、部署状态与目录全部作废。 */
+    private fun resetListsForDistro() {
+        packageResults = emptyList()
+        installedPackages = emptyList()
+        packageIndexReady = false
+        packageLog = ""
+        installedSuiteIds = emptySet()
+        deployedVersions = emptyMap()
+        fileEntries = emptyList()
+        fileCwd = ""
+        fileLog = ""
+        preview = null
     }
 
     private fun write(bytes: ByteArray) {
@@ -1317,7 +1419,11 @@ internal class DashboardController(
     }
 
     private fun launch(block: () -> Unit) {
-        if (busy) return
+        if (busy) {
+            // 不悄悄丢掉这次操作（开关看起来会自己弹回去）：说明上一个操作还没结束
+            postMessage("上一个操作还没结束，等它完成再试")
+            return
+        }
         busy = true
         notifyChanged()
         // 安装期间按固定节奏刷新界面，让下载 / 解包进度实时可见
@@ -1357,7 +1463,7 @@ internal class DashboardController(
         const val MAX_SCROLLBACK_LINES = 2000
 
         /** 启动动画落幕后静态标志下方的一行说明。 */
-        const val SPLASH_SUBTITLE = "Alpine 容器 · 终端已就绪"
+        const val SPLASH_SUBTITLE = "终端已就绪"
 
         /** 启动动画开始后的前几帧内遇到尺寸变化视为「尺寸刚定下来」，从头重放而不是直接落幕。 */
         const val SPLASH_RESIZE_RESTART_FRAMES = 6

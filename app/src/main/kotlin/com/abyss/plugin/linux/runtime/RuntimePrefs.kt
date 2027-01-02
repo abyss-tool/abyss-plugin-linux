@@ -67,6 +67,26 @@ internal class RuntimePrefs(context: Context) {
             prefs.edit().putString(KEY_DISTRO, value.id).apply()
         }
 
+    /** 音量减键在终端里当 Ctrl 用（默认开）。 */
+    var volumeDownAsCtrl: Boolean
+        get() = prefs.getBoolean(KEY_VOLUME_CTRL, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_VOLUME_CTRL, value).apply()
+        }
+
+    /** 关闭子进程限制的时刻（开机计时 / 墙上时钟，毫秒；0 = 没有待重启生效的变更）。 */
+    var phantomRemedyUptimeMs: Long
+        get() = prefs.getLong(KEY_PHANTOM_REMEDY_UPTIME, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_PHANTOM_REMEDY_UPTIME, value).apply()
+        }
+
+    var phantomRemedyWallMs: Long
+        get() = prefs.getLong(KEY_PHANTOM_REMEDY_WALL, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_PHANTOM_REMEDY_WALL, value).apply()
+        }
+
     companion object {
         const val FILE_NAME: String = "abyss_linux_runtime"
         const val KEY_MIRROR: String = "mirror"
@@ -76,6 +96,9 @@ internal class RuntimePrefs(context: Context) {
         const val KEY_SPLASH: String = "splash_enabled"
         const val KEY_KEEP_AWAKE: String = "keep_awake"
         const val KEY_DISTRO: String = "distro"
+        const val KEY_VOLUME_CTRL: String = "volume_down_ctrl"
+        const val KEY_PHANTOM_REMEDY_UPTIME: String = "phantom_remedy_uptime_ms"
+        const val KEY_PHANTOM_REMEDY_WALL: String = "phantom_remedy_wall_ms"
         const val DEFAULT_FONT_SIZE_SP: Float = 13f
     }
 }

@@ -65,4 +65,33 @@ class PhantomProcessGuardTest {
         assertTrue(android14.contains("重启手机"))
         assertFalse(android14.contains("device_config"))
     }
+
+    @Test
+    fun `关闭后没有重启就一直显示等待重启`() {
+        // 关闭时：开机 10 小时、墙上时钟 T；稍后（没重启）开机计时与墙上时钟走过同样的时间
+        val uptime = 10 * 3_600_000L
+        val wall = 1_700_000_000_000L
+        assertTrue(PhantomProcessGuard.rebootPendingSince(uptime, wall, uptime + 60_000L, wall + 60_000L))
+        assertTrue(PhantomProcessGuard.rebootPendingSince(uptime, wall, uptime + 3 * 86_400_000L, wall + 3 * 86_400_000L))
+    }
+
+    @Test
+    fun `重启过（开机计时归零）就视为已生效`() {
+        val uptime = 10 * 3_600_000L
+        val wall = 1_700_000_000_000L
+        // 重启后开机 2 分钟、墙上时钟过了 5 分钟
+        assertFalse(PhantomProcessGuard.rebootPendingSince(uptime, wall, 120_000L, wall + 300_000L))
+        // 重启后用了很久，开机计时超过了关闭时的值：墙上时钟多出的关机时间仍然暴露这次重启
+        assertFalse(PhantomProcessGuard.rebootPendingSince(uptime, wall, uptime + 86_400_000L, wall + 86_400_000L + 300_000L))
+    }
+
+    @Test
+    fun `没有记录或手动改过时间时的边界`() {
+        assertFalse(PhantomProcessGuard.rebootPendingSince(0L, 0L, 5_000L, 1L))
+        assertFalse(PhantomProcessGuard.rebootPendingSince(5_000L, 0L, 6_000L, 1L))
+        // 没重启、系统把墙上时钟往回拨了 1 小时：仍是等待重启
+        val uptime = 50_000L
+        val wall = 1_700_000_000_000L
+        assertTrue(PhantomProcessGuard.rebootPendingSince(uptime, wall, uptime + 1_000L, wall - 3_600_000L))
+    }
 }

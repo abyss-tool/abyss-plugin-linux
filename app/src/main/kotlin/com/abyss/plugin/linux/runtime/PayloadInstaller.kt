@@ -49,11 +49,13 @@ internal class RuntimePaths(private val base: File) {
     /**
      * 重置：删除已解包的引擎、根文件系统、会话工作区与探测临时目录。
      * 下次启动由 [PayloadInstaller] 重新解包并逐字节校验；不动用户的面板设置。
+     *
+     * @param keepWorkspace 保留会话工作区（换发行版时用：用户导入与编辑的文件随新系统继续可用）
      */
-    fun reset() {
-        listOf(File(base, "engine"), File(base, ProotDomain.ROOTFS_PARENT_DIR), work, prootTmp).forEach {
-            it.deleteRecursively()
-        }
+    fun reset(keepWorkspace: Boolean = false) {
+        val targets = mutableListOf(File(base, "engine"), File(base, ProotDomain.ROOTFS_PARENT_DIR), prootTmp)
+        if (!keepWorkspace) targets += work
+        targets.forEach { it.deleteRecursively() }
     }
 }
 

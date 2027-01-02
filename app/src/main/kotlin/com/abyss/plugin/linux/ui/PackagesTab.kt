@@ -13,14 +13,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -42,13 +45,14 @@ import androidx.compose.ui.unit.dp
 
 /**
  * 软件包面板（扩展点 `abyss-plugin-linux.packages` · WORKSPACE_PANEL）：
- * 把 `apk search / add / del / info / update / upgrade` 包装成可视化操作。
- * 列表分「已安装 / 搜索结果」两页，名称 / 版本 / 描述结构化展示；包操作的输出流式显示在底部
- * 日志区（显示**末尾**若干行 —— apk 的结论与错误都在最后），卸载需确认。
+ * 把 `apk / apt` 的 search / add / del / update / upgrade 包装成可视化操作。
+ * 顶部只有搜索框与分段按钮（已安装 / 搜索结果 / 套件），列表通栏铺满（M3 列表，不套卡片）；
+ * 「更新索引」「全部升级」在顶栏。包操作的输出流式显示在底部日志区（显示**末尾**若干行 ——
+ * 包管理器的结论与错误都在最后），卸载需确认。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PackagesTab(controller: DashboardController, onOpenTerminal: () -> Unit) {
+internal fun PackagesTab(controller: DashboardController, @Suppress("UNUSED_PARAMETER") frame: Int, onOpenTerminal: () -> Unit) {
     LaunchedEffect(Unit) {
         if (!controller.packageBusy && controller.installedPackages.isEmpty()) controller.refreshInstalledPackages()
         controller.refreshCatalog()
@@ -59,42 +63,27 @@ internal fun PackagesTab(controller: DashboardController, onOpenTerminal: () -> 
     var uninstallSuite by remember { mutableStateOf<AppSuite?>(null) }
     var undeployTarget by remember { mutableStateOf<DeployRecipe?>(null) }
 
-    Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier.weight(1f),
-                label = { Text("搜索软件包（如 curl nginx python3）") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(
-                    onSearch = {
-                        controller.searchPackages(query)
-                        mode = 1
-                    },
-                ),
-            )
-            Button(
-                onClick = {
-                    controller.searchPackages(query)
-                    mode = 1
-                },
-                enabled = !controller.packageBusy && query.isNotBlank(),
-            ) { Text("搜索") }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { controller.updateIndex() }, enabled = !controller.packageBusy) { Text("更新索引") }
-            OutlinedButton(onClick = { controller.upgradeAll() }, enabled = !controller.packageBusy) { Text("全部升级") }
-            Text(
-                text = "${controller.distro.label} · ${controller.mirror.label}",
-                style = MaterialTheme.typography.labelSmall,
-            )
-        }
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+    fun submitSearch() {
+        controller.searchPackages(query)
+        mode = 1
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            label = { Text("搜索软件包（如 curl nginx python3）") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
+            trailingIcon = {
+                IconButton(onClick = { submitSearch() }, enabled = !controller.packageBusy && query.isNotBlank()) {
+                    Icon(Icons.Filled.Search, contentDescription = "搜索")
+                }
+            },
+        )
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             SegmentedButton(
                 selected = mode == 0,
                 onClick = { mode = 0 },
@@ -111,14 +100,25 @@ internal fun PackagesTab(controller: DashboardController, onOpenTerminal: () -> 
                 shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
             ) { Text("套件") }
         }
+        // 同一位置：操作进行中显示进度与动作名，平时显示当前发行版与软件源
         if (controller.packageBusy) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
                 LinearProgressIndicator(modifier = Modifier.weight(1f))
                 Text(
                     text = " ${controller.packageAction}…",
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
+        } else {
+            Text(
+                text = "${controller.distro.label} · ${controller.mirror.label}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
         }
 
         val rows = if (mode == 0) controller.installedPackages else controller.packageResults
@@ -131,52 +131,49 @@ internal fun PackagesTab(controller: DashboardController, onOpenTerminal: () -> 
                 onUndeploy = { undeployTarget = it },
             )
         } else {
-        LazyColumn(modifier = Modifier.weight(1f)) {
-            items(rows, key = { "$mode:${it.name}" }) { row ->
-                ListItem(
-                    headlineContent = { Text(row.name) },
-                    supportingContent = {
-                        Column {
-                            Text("版本 ${row.version}", style = MaterialTheme.typography.bodySmall)
-                            if (row.description.isNotBlank()) Text(row.description, style = MaterialTheme.typography.bodySmall)
-                        }
-                    },
-                    trailingContent = {
-                        if (row.installed) {
-                            TextButton(onClick = { uninstallTarget = row }, enabled = !controller.packageBusy) {
-                                Text("卸载")
+            LazyColumn(modifier = Modifier.weight(1f)) {
+                items(rows, key = { "$mode:${it.name}" }) { row ->
+                    ListItem(
+                        headlineContent = { Text(row.name) },
+                        supportingContent = {
+                            Column {
+                                Text("版本 ${row.version}", style = MaterialTheme.typography.bodySmall)
+                                if (row.description.isNotBlank()) Text(row.description, style = MaterialTheme.typography.bodySmall)
                             }
-                        } else {
-                            TextButton(onClick = { controller.installPackage(row.name) }, enabled = !controller.packageBusy) {
-                                Text("安装")
-                            }
-                        }
-                    },
-                )
-                HorizontalDivider()
-            }
-            if (rows.isEmpty()) {
-                item {
-                    Text(
-                        text = if (mode == 0) {
-                            if (controller.packageBusy) "正在读取已安装列表……" else "还没有安装额外软件包（Alpine 自带 busybox 与 apk）"
-                        } else if (query.isBlank()) {
-                            "输入关键词后搜索"
-                        } else if (controller.packageIndexReady) {
-                            "没有匹配的软件包"
-                        } else {
-                            "没有匹配的软件包 —— 软件包索引可能还没下载，先点「更新索引」"
                         },
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(vertical = 16.dp),
+                        trailingContent = {
+                            if (row.installed) {
+                                TextButton(onClick = { uninstallTarget = row }, enabled = !controller.packageBusy) {
+                                    Text("卸载")
+                                }
+                            } else {
+                                TextButton(onClick = { controller.installPackage(row.name) }, enabled = !controller.packageBusy) {
+                                    Text("安装")
+                                }
+                            }
+                        },
                     )
+                }
+                if (rows.isEmpty()) {
+                    item {
+                        EmptyNote(
+                            if (mode == 0) {
+                                if (controller.packageBusy) "正在读取已安装列表……" else "还没有安装额外软件包"
+                            } else if (query.isBlank()) {
+                                "输入关键词后搜索"
+                            } else if (controller.packageIndexReady) {
+                                "没有匹配的软件包"
+                            } else {
+                                "没有匹配的软件包 —— 软件包索引可能还没下载，先点顶栏的「更新索引」"
+                            },
+                        )
+                    }
                 }
             }
         }
-        }
         if (controller.packageLog.isNotBlank()) {
             HorizontalDivider()
-            // 显示日志尾部：apk 的结论 / 报错在最后几行，此前固定显示开头会把结论截掉
+            // 显示日志尾部：包管理器的结论 / 报错在最后几行，此前固定显示开头会把结论截掉
             Text(
                 text = controller.packageLog.trimEnd().lines().takeLast(LOG_TAIL_LINES).joinToString("\n"),
                 style = MaterialTheme.typography.bodySmall,
@@ -185,7 +182,7 @@ internal fun PackagesTab(controller: DashboardController, onOpenTerminal: () -> 
                     .fillMaxWidth()
                     .heightIn(max = 140.dp)
                     .verticalScroll(rememberScrollState())
-                    .padding(vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
             )
         }
     }
@@ -242,7 +239,7 @@ internal fun PackagesTab(controller: DashboardController, onOpenTerminal: () -> 
     }
 }
 
-/** 「套件」栏：一键部署的 AI 编程助手 + 常用软件套件 + npm 源切换。 */
+/** 「套件」栏：一键部署的 AI 编程助手 + 常用软件套件 + npm 下载源。 */
 @Composable
 private fun CatalogList(
     controller: DashboardController,
@@ -282,19 +279,8 @@ private fun CatalogList(
                     }
                 },
             )
-            HorizontalDivider()
         }
-        item {
-            SectionHeader("常用套件")
-            Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { controller.setNpmRegistry(mirror = true) }, enabled = !controller.packageBusy) {
-                    Text("npm 换国内源")
-                }
-                OutlinedButton(onClick = { controller.setNpmRegistry(mirror = false) }, enabled = !controller.packageBusy) {
-                    Text("npm 恢复官方源")
-                }
-            }
-        }
+        item { SectionHeader("常用套件") }
         items(SuiteCatalog.forDistro(controller.distro), key = { "suite:${it.id}" }) { suite ->
             val installed = suite.id in controller.installedSuiteIds
             ListItem(
@@ -313,26 +299,33 @@ private fun CatalogList(
                     }
                 },
             )
-            HorizontalDivider()
+        }
+        item { SectionHeader("npm") }
+        item {
+            ListItem(
+                headlineContent = { Text("npm 下载源") },
+                supportingContent = { Text("需先装好 Node.js（部署 DeepSeek Harness 时会一并安装）") },
+                trailingContent = {
+                    Row {
+                        TextButton(onClick = { controller.setNpmRegistry(mirror = true) }, enabled = !controller.packageBusy) {
+                            Text("国内镜像")
+                        }
+                        TextButton(onClick = { controller.setNpmRegistry(mirror = false) }, enabled = !controller.packageBusy) {
+                            Text("官方源")
+                        }
+                    }
+                },
+            )
         }
         item {
             Text(
                 text = "网络不稳定时，可先把安装包导入工作区（文件页），再点部署：OpenCode 用 opencode-linux-arm64-*.tgz，DeepSeek Harness 用 node-v24.24.0-linux-arm64*.tar.xz。",
                 style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             )
         }
     }
-}
-
-@Composable
-private fun SectionHeader(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
-    )
 }
 
 /** 日志区默认展示的末尾行数。 */

@@ -18,7 +18,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,7 +36,7 @@ import androidx.compose.ui.unit.dp
  * 打开失败且不会自动恢复时（例如运行环境受阻）显示原因与下一步动作，不再原地转圈。
  */
 @Composable
-internal fun TerminalTab(controller: DashboardController, onOpenSettings: () -> Unit) {
+internal fun TerminalTab(controller: DashboardController, @Suppress("UNUSED_PARAMETER") frame: Int, onOpenSettings: () -> Unit) {
     // 自检占用后台线程（busy）时稍后重试；打开失败（terminalError 非空）时停止自动重试，
     // 由用户点「重试」或去设置页处理后再连。
     LaunchedEffect(controller.busy, controller.terminalReady, controller.terminalError) {
@@ -45,35 +44,16 @@ internal fun TerminalTab(controller: DashboardController, onOpenSettings: () -> 
     }
     var command by remember { mutableStateOf("") }
 
+    // 标题与操作（清屏 / 重启 Shell / 跳过动画）在顶栏，页面里不再重复一行状态文字
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val title = controller.terminal.title
-            Text(
-                text = if (controller.terminalPiped) {
-                    "单命令模式 · 当前执行方式不支持交互终端"
-                } else if (title.isNotBlank()) {
-                    title.take(40)
-                } else {
-                    "交互终端"
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-            )
-            if (controller.splashPlaying) {
-                TextButton(onClick = { controller.skipSplash() }) { Text("跳过动画") }
-            } else {
-                TextButton(onClick = { controller.replaySplash() }, enabled = controller.terminalReady) { Text("动画") }
-            }
-            TextButton(onClick = { controller.clearTerminal() }, enabled = controller.terminalReady) { Text("清屏") }
-            TextButton(onClick = { controller.startTerminal() }, enabled = !controller.busy && controller.terminalReady) { Text("重启 Shell") }
-        }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             // 单命令模式没有逐键输入：终端网格不再承接软键盘，命令一律从下方输入框发出
-            TerminalScreen(controller, inputEnabled = !controller.terminalPiped, modifier = Modifier.fillMaxSize())
+            TerminalScreen(
+                controller,
+                inputEnabled = !controller.terminalPiped,
+                volumeDownAsCtrl = controller.volumeDownAsCtrl,
+                modifier = Modifier.fillMaxSize(),
+            )
             val error = controller.terminalError
             when {
                 error != null -> BlockingOverlay(
@@ -95,7 +75,7 @@ internal fun TerminalTab(controller: DashboardController, onOpenSettings: () -> 
                     ) {
                         CircularProgressIndicator()
                         Text(
-                            text = if (controller.busy) "正在准备 Linux 环境（首次需要解包内置组件）……" else "正在连接 Alpine 容器……",
+                            text = if (controller.installing) "正在安装 ${controller.distro.label}……" else "正在连接 ${controller.distro.label}……",
                             modifier = Modifier.padding(top = 12.dp),
                             style = MaterialTheme.typography.bodyMedium,
                         )
@@ -113,7 +93,7 @@ internal fun TerminalTab(controller: DashboardController, onOpenSettings: () -> 
                     value = command,
                     onValueChange = { command = it },
                     modifier = Modifier.weight(1f),
-                    label = { Text("输入命令后回车") },
+                    label = { Text("输入命令后回车（单命令模式，不支持交互终端）") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(
