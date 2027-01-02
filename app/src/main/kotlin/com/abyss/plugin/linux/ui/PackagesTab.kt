@@ -39,7 +39,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import com.abyss.plugin.linux.asset.BundledAssets
 
 /**
  * 软件包面板（扩展点 `abyss-plugin-linux.packages` · WORKSPACE_PANEL）：
@@ -91,7 +90,7 @@ internal fun PackagesTab(controller: DashboardController, onOpenTerminal: () -> 
             OutlinedButton(onClick = { controller.updateIndex() }, enabled = !controller.packageBusy) { Text("更新索引") }
             OutlinedButton(onClick = { controller.upgradeAll() }, enabled = !controller.packageBusy) { Text("全部升级") }
             Text(
-                text = "Alpine ${BundledAssets.ROOTFS_VERSION} · ${controller.mirror.label}",
+                text = "${controller.distro.label} · ${controller.mirror.label}",
                 style = MaterialTheme.typography.labelSmall,
             )
         }
@@ -296,7 +295,7 @@ private fun CatalogList(
                 }
             }
         }
-        items(SuiteCatalog.suites, key = { "suite:${it.id}" }) { suite ->
+        items(SuiteCatalog.forDistro(controller.distro), key = { "suite:${it.id}" }) { suite ->
             val installed = suite.id in controller.installedSuiteIds
             ListItem(
                 headlineContent = { Text(suite.name) },
@@ -318,7 +317,7 @@ private fun CatalogList(
         }
         item {
             Text(
-                text = "网络不稳定时，可先把安装包导入工作区（文件页），再点部署：OpenCode 用 opencode-linux-arm64-musl-版本.tgz，DeepSeek Harness 用 node-v24.24.0-linux-arm64-musl.tar.xz。",
+                text = "网络不稳定时，可先把安装包导入工作区（文件页），再点部署：OpenCode 用 opencode-linux-arm64-*.tgz，DeepSeek Harness 用 node-v24.24.0-linux-arm64*.tar.xz。",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             )

@@ -10,6 +10,8 @@
         android:label="Linux 运行环境">
 
         <!-- 面板入口：终端 / 软件包 / 文件 / 设置（Material 3）。
+             插件不是独立应用：不声明 LAUNCHER 入口，桌面图标栏里不会出现，只由宿主经下方的
+             EXTENSION_OPEN 动作打开（此前插件装完会多出一个桌面图标，用户以为装错了地方）。
              HOST_API v3 扩展点：宿主经 ACTION_EXTENSION_OPEN + extensionId extra 直接打开
              某个面板（扩展声明见 plugin.json.extensions[]）；singleTop 保证面板已在前台时
              经 onNewIntent 切换页签而不是叠一个新实例。
@@ -22,10 +24,6 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
             android:theme="@android:style/Theme.Material.NoActionBar"
             android:windowSoftInputMode="adjustResize">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
             <intent-filter>
                 <action android:name="com.abyss.tools.plugin.action.EXTENSION_OPEN" />
                 <category android:name="android.intent.category.DEFAULT" />

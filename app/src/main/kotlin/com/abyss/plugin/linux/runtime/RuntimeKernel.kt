@@ -6,6 +6,9 @@ import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import com.abyss.plugin.linux.asset.ApkMirror
 import com.abyss.plugin.linux.asset.BundledAssets
+import com.abyss.plugin.linux.asset.Distro
+import com.abyss.plugin.linux.asset.UbuntuBase
+import com.abyss.plugin.linux.asset.UbuntuMirror
 import com.abyss.plugin.linux.domain.proot.ExecRunner
 import com.abyss.plugin.linux.domain.proot.ProcessSpawner
 import com.abyss.plugin.linux.domain.proot.ProotDomain
@@ -52,8 +55,29 @@ internal class RuntimeKernel private constructor(private val app: Application) {
         set(value) {
             field = value
             prefs.mirror = value
-            installer.applyRepositories(ApkMirror.repositoriesFile(value))
+            installer.applyRepositories(distro, repositoriesFor(distro))
         }
+
+    /** 当前 Linux 发行版（持久化；Alpine 随包，Ubuntu 首次使用时下载）。 */
+    @Volatile
+    var distro: Distro = prefs.distro
+        private set
+
+    /** 安装进度（阶段文案 + 百分比），面板的安装提示实时显示；null = 没有安装在进行。 */
+    @Volatile
+    var installProgress: Pair<String, Int>? = null
+        private set
+
+    fun setDistro(value: Distro) {
+        prefs.distro = value
+        distro = value
+    }
+
+    /** 当前发行版 + 当前镜像对应的软件源配置文本。 */
+    fun repositoriesFor(value: Distro = distro): String = when (value) {
+        Distro.ALPINE -> ApkMirror.repositoriesFile(mirror)
+        Distro.UBUNTU -> UbuntuBase.sources(UbuntuMirror.forApkMirror(mirror))
+    }
 
     /** 自检时优先使用 Shizuku（默认先试应用沙箱；持久化）。 */
     @Volatile
@@ -193,7 +217,7 @@ internal class RuntimeKernel private constructor(private val app: Application) {
                     coldStartMs = UML_COLD_START_MS,
                 ),
             ),
-            assetsReady = paths.engineInstalled && paths.rootfsInstalled,
+            assetsReady = paths.engineInstalled && paths.rootfsInstalled(distro),
             shizukuState = shizukuState(),
             probeSummary = probe?.let { "${it.level.name}:${it.hostId}:${it.code}" } ?: "NOT_RUN",
             engineVersions = mapOf(
@@ -234,7 +258,8 @@ internal class RuntimeKernel private constructor(private val app: Application) {
     private fun installPayload(): Failure? {
         val engine = installer.ensureEngine()
         if (engine is PayloadInstaller.Install.Failed) return Failure(engine.code, engine.message)
-        val rootfs = installer.ensureRootfs(ApkMirror.repositoriesFile(mirror))
+        val rootfs = installer.ensureRootfs(distro, repositoriesFor()) { stage, percent -> installProgress = stage to percent }
+        installProgress = null
         if (rootfs is PayloadInstaller.Install.Failed) return Failure(rootfs.code, rootfs.message)
         return null
     }
@@ -258,6 +283,15 @@ internal class RuntimeKernel private constructor(private val app: Application) {
     private fun hostFor(decision: EngineProbe.Decision): RuntimeHost = when (decision.level) {
         EngineProbe.Level.SANDBOX -> SandboxRuntimeHost(paths)
         EngineProbe.Level.SHELL -> {
+            if (distro == Distro.UBUNTU) {
+                throw IllegalStateException(
+                    Diagnostic.of(
+                        code = "E_DISTRO_HOST_UNSUPPORTED",
+                        domain = RuntimeDomain.PROOT_USERLAND,
+                        action = "当前设备只能通过 Shizuku 启动引擎，而 Shizuku 执行方式暂不支持 Ubuntu；请在设置里切回 Alpine",
+                    ).machineHint,
+                )
+            }
             val service = shellService() ?: throw IllegalStateException(
                 Diagnostic.of(
                     code = "E_SHIZUKU_NOT_GRANTED",

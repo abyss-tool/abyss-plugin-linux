@@ -60,6 +60,13 @@ internal class RuntimePrefs(context: Context) {
             prefs.edit().putBoolean(KEY_KEEP_AWAKE, value).apply()
         }
 
+    /** 当前 Linux 发行版（按 [com.abyss.plugin.linux.asset.Distro.id] 持久化；未知值回退 Alpine）。 */
+    var distro: com.abyss.plugin.linux.asset.Distro
+        get() = com.abyss.plugin.linux.asset.Distro.fromId(prefs.getString(KEY_DISTRO, null))
+        set(value) {
+            prefs.edit().putString(KEY_DISTRO, value.id).apply()
+        }
+
     companion object {
         const val FILE_NAME: String = "abyss_linux_runtime"
         const val KEY_MIRROR: String = "mirror"
@@ -68,6 +75,7 @@ internal class RuntimePrefs(context: Context) {
         const val KEY_FONT_SIZE: String = "font_size_sp"
         const val KEY_SPLASH: String = "splash_enabled"
         const val KEY_KEEP_AWAKE: String = "keep_awake"
+        const val KEY_DISTRO: String = "distro"
         const val DEFAULT_FONT_SIZE_SP: Float = 13f
     }
 }

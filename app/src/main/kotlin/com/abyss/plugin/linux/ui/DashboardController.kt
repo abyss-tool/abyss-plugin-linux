@@ -12,6 +12,9 @@ import android.system.ErrnoException
 import android.system.Os
 import androidx.compose.runtime.mutableLongStateOf
 import com.abyss.plugin.linux.asset.ApkMirror
+import com.abyss.plugin.linux.asset.Distro
+import com.abyss.plugin.linux.asset.PkgCommands
+import com.abyss.plugin.linux.asset.PkgOutput
 import com.abyss.plugin.linux.probe.EngineProbe
 import com.abyss.plugin.linux.runtime.LinuxSessionImpl
 import com.abyss.plugin.linux.runtime.PhantomProcessGuard
@@ -214,6 +217,35 @@ internal class DashboardController(
         terminalError = null
         message = ""
         info = kernel.snapshot()
+    }
+
+    /** 当前 Linux 发行版（Alpine / Ubuntu）。 */
+    val distro: Distro get() = kernel.distro
+
+    /** 当前发行版的软件包管理命令。 */
+    private val commands: PkgCommands.Set get() = PkgCommands.of(distro)
+
+    /** 安装进度（阶段文案 + 百分比）；null = 没有安装在进行。 */
+    val installProgress: Pair<String, Int>? get() = kernel.installProgress
+
+    /**
+     * 切换 Linux 发行版：清除现有运行环境并按新发行版重新安装（工作区文件保留在会话目录里，
+     * 随新系统一起继续可用；容器内已安装的软件会被清空）。
+     */
+    fun switchDistro(target: Distro) = launch {
+        closeTerminal()
+        closeLocalSession()
+        kernel.setDistro(target)
+        kernel.resetEnvironment()
+        decision = null
+        terminalError = null
+        message = "正在安装 ${target.label}"
+        kernel.prepare()?.let { return@launch fail(it.message) }
+        decision = kernel.decideHost(force = true)
+        message = ""
+        info = kernel.snapshot()
+        refreshStorage()
+        startTerminal()
     }
 
     /** 顶栏「刷新」：重读状态与存储占用；自检结论缺失时顺带重做一次自检。 */
@@ -522,6 +554,7 @@ internal class DashboardController(
         argv: List<String>,
         timeoutSec: Int,
         cwd: String = "",
+        env: Map<String, String> = emptyMap(),
         onChunk: ((String, Boolean) -> Unit)? = null,
     ): LocalExec {
         val session = localSession()
@@ -530,7 +563,7 @@ internal class DashboardController(
         val cmd = ExecCommandData(
             argv = argv,
             cwd = cwd,
-            env = emptyMap(),
+            env = env,
             timeoutSec = timeoutSec,
             stage = "",
             workdirRelative = "",
@@ -803,9 +836,11 @@ internal class DashboardController(
 
     fun searchPackages(term: String) = launchPackage("搜索") {
         if (term.isBlank()) return@launchPackage
-        val result = execLocal(listOf("apk", "search", "-v", "--no-progress", term.trim()), timeoutSec = PKG_TIMEOUT_SEC)
+        val result = execLocal(PkgCommands.of(distro).search(term.trim()), timeoutSec = PKG_TIMEOUT_SEC)
         val installed = installedNames()
-        packageResults = parseSearch(result.output, installed).take(MAX_PACKAGE_ROWS)
+        packageResults = PkgOutput.parseSearch(result.output, distro)
+            .map { PackageRow(it.name, it.version, it.description, installed = it.name in installed) }
+            .take(MAX_PACKAGE_ROWS)
         if (result.exitCode != 0) {
             packageLog = "搜索失败（退出码 ${result.exitCode}）：${result.error.takeLast(MAX_LOG_CHARS)}"
         } else if (packageResults.isEmpty() && !packageIndexReady) {
@@ -820,7 +855,8 @@ internal class DashboardController(
     /** 更新软件包索引（apk update）——搜索 / 安装前建议先做一次。 */
     fun updateIndex() = launchPackage("更新索引") {
         val result = execLocal(
-            listOf("apk", "update", "--no-progress"),
+            commands.update,
+            env = commands.env,
             timeoutSec = PKG_INSTALL_TIMEOUT_SEC,
             onChunk = { text, _ -> appendPackageLog(text) },
         )
@@ -836,7 +872,8 @@ internal class DashboardController(
     /** 升级全部已安装软件包（apk upgrade）。 */
     fun upgradeAll() = launchPackage("全部升级") {
         val result = execLocal(
-            listOf("apk", "upgrade", "--no-progress"),
+            commands.upgrade,
+            env = commands.env,
             timeoutSec = PKG_INSTALL_TIMEOUT_SEC,
             onChunk = { text, _ -> appendPackageLog(text) },
         )
@@ -887,15 +924,10 @@ internal class DashboardController(
 
     /** 在后台线程上直接调用（不可与 launchPackage 嵌套）。 */
     private fun listInstalled(): List<PackageRow> {
-        val result = execLocal(listOf("apk", "info", "-v"), timeoutSec = PKG_TIMEOUT_SEC)
+        val result = execLocal(commands.listInstalled, timeoutSec = PKG_TIMEOUT_SEC)
         if (result.exitCode != 0) return emptyList()
-        return result.output.lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .map { token ->
-                val split = splitNameVersion(token)
-                PackageRow(split.first, split.second, "", installed = true)
-            }
+        return PkgOutput.parseInstalled(result.output, distro)
+            .map { PackageRow(it.name, it.version, it.description, installed = true) }
             .sortedBy { it.name }
             .toList()
     }
@@ -939,8 +971,8 @@ internal class DashboardController(
         if (executor.isShutdown) return
         executor.execute {
             runCatching {
-                val probe = execLocal(listOf("/bin/sh", "-c", SuiteCatalog.checkScript()), timeoutSec = PKG_TIMEOUT_SEC)
-                installedSuiteIds = SuiteCatalog.installedSuiteIds(probe.output)
+                val probe = execLocal(SuiteCatalog.checkArgv(distro), env = commands.env, timeoutSec = PKG_TIMEOUT_SEC)
+                installedSuiteIds = SuiteCatalog.installedSuiteIds(probe.output, distro)
                 val versions = mutableMapOf<String, String>()
                 for (recipe in DeployCatalog.recipes) {
                     val check = execLocal(listOf("/bin/sh", "-c", recipe.checkScript), timeoutSec = PKG_TIMEOUT_SEC)
@@ -955,7 +987,8 @@ internal class DashboardController(
 
     fun installSuite(suite: AppSuite) = launchPackage("安装${suite.name}") {
         val result = execLocal(
-            listOf("apk", "add", "--no-progress") + suite.packages,
+            commands.install(suite.packages),
+            env = commands.env,
             timeoutSec = PKG_INSTALL_TIMEOUT_SEC,
             onChunk = { text, _ -> appendPackageLog(text) },
         )
@@ -972,7 +1005,8 @@ internal class DashboardController(
     /** 卸载套件只移除套件里点名的包；被其它软件依赖的包 apk 会自动保留。 */
     fun uninstallSuite(suite: AppSuite) = launchPackage("卸载${suite.name}") {
         val result = execLocal(
-            listOf("apk", "del", "--no-progress") + suite.packages,
+            commands.remove(suite.packages),
+            env = commands.env,
             timeoutSec = PKG_INSTALL_TIMEOUT_SEC,
             onChunk = { text, _ -> appendPackageLog(text) },
         )
@@ -988,7 +1022,7 @@ internal class DashboardController(
 
     /** 按方案逐步部署：任一步非 0 退出即停止，并指明是第几步、哪一步失败。 */
     fun deploy(recipe: DeployRecipe) = launchPackage("部署${recipe.name}") {
-        for ((index, step) in recipe.steps.withIndex()) {
+        for ((index, step) in DeployCatalog.steps(recipe, distro).withIndex()) {
             packageAction = "部署${recipe.name} · ${step.label}"
             notifyChanged()
             val result = execLocal(
@@ -1274,10 +1308,20 @@ internal class DashboardController(
         }
     }
 
+    private val progressTicker = object : Runnable {
+        override fun run() {
+            if (!busy) return
+            onUpdate()
+            main.postDelayed(this, PROGRESS_TICK_MS)
+        }
+    }
+
     private fun launch(block: () -> Unit) {
         if (busy) return
         busy = true
         notifyChanged()
+        // 安装期间按固定节奏刷新界面，让下载 / 解包进度实时可见
+        main.postDelayed(progressTicker, PROGRESS_TICK_MS)
         executor.execute {
             try {
                 block()
@@ -1303,6 +1347,7 @@ internal class DashboardController(
         const val TERMINAL_COLS = 96
         const val TERMINAL_ROWS = 32
         const val NOTIFY_INTERVAL_MS = 16L
+        const val PROGRESS_TICK_MS = 400L
         const val WORKSPACE_GUEST = "/workspace"
 
         /** 降级（exec 单命令）模式的单条命令超时。 */

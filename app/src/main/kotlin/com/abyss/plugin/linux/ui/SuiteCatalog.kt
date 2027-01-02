@@ -1,5 +1,9 @@
 package com.abyss.plugin.linux.ui
 
+import com.abyss.plugin.linux.asset.Distro
+import com.abyss.plugin.linux.asset.PkgCommands
+import com.abyss.plugin.linux.asset.PkgOutput
+
 /** 容器里执行的脚本（POSIX sh，busybox ash 可用；每段都自带 PATH / HOME，不依赖登录环境）。 */
 private object Scripts {
         internal val SCRIPT_PREAMBLE: String = """
@@ -19,7 +23,9 @@ private object Scripts {
               x86_64) arch=x64 ;;
               *) echo "暂不支持当前 CPU 架构：${'$'}arch"; exit 1 ;;
             esac
-            pkg="opencode-linux-${'$'}arch-musl"
+            # musl（Alpine）与 glibc（Ubuntu / Debian）各有一种构建，按系统的 C 库选择
+            if ls /lib/ld-musl-*.so.1 >/dev/null 2>&1; then libc=-musl; else libc=; fi
+            pkg="opencode-linux-${'$'}arch${'$'}libc"
             ver=${'$'}(curl -fsSL --connect-timeout 15 --max-time 40 https://registry.npmmirror.com/opencode-ai/latest 2>/dev/null | sed -n 's/.*"version":"\([^"]*\)".*/\1/p' | head -n 1)
             [ -n "${'$'}ver" ] || ver=1.19.6
             tgz=/tmp/opencode-install.tgz
@@ -56,31 +62,54 @@ private object Scripts {
               exit 0
             fi
             case "${'$'}(uname -m)" in
-              aarch64|arm64) narch=arm64; sha=3f0a3885bf3c93db5500486815ea373998a29321d3db85dd87e332509deff91a ;;
-              x86_64) narch=x64; sha=4888cb3193f23165ccbc6d2fbd9f606d63cd4f82bc664a6646641b885f7b87ff ;;
+              aarch64|arm64) narch=arm64 ;;
+              x86_64) narch=x64 ;;
               *) echo "暂不支持当前 CPU 架构：${'$'}(uname -m)"; exit 1 ;;
             esac
-            file="node-v${'$'}ver-linux-${'$'}narch-musl.tar.xz"
+            if ls /lib/ld-musl-*.so.1 >/dev/null 2>&1; then
+              # musl（Alpine）：unofficial-builds 的 musl 构建，摘要取自其 SHASUMS256.txt
+              libc=-musl
+              case "${'$'}narch" in arm64) sha=3f0a3885bf3c93db5500486815ea373998a29321d3db85dd87e332509deff91a ;; x64) sha=4888cb3193f23165ccbc6d2fbd9f606d63cd4f82bc664a6646641b885f7b87ff ;; esac
+            else
+              # glibc（Ubuntu / Debian）：Node 官方构建，国内镜像在前
+              libc=
+              case "${'$'}narch" in arm64) sha=1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31 ;; x64) sha=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17 ;; esac
+            fi
+            file="node-v${'$'}ver-linux-${'$'}narch${'$'}libc.tar.xz"
             tgz=/tmp/node24.tar.xz
-            imported=${'$'}(ls "${'$'}HOME"/node-v*-linux-${'$'}narch-musl.tar.xz 2>/dev/null | head -n 1)
+            imported=${'$'}(ls "${'$'}HOME"/node-v*-linux-${'$'}narch${'$'}libc.tar.xz 2>/dev/null | head -n 1)
             if [ -n "${'$'}imported" ]; then
               echo "使用工作区里的安装包：${'$'}imported"
               cp -f "${'$'}imported" "${'$'}tgz"
             else
-              url="https://unofficial-builds.nodejs.org/download/release/v${'$'}ver/${'$'}file"
-              echo "下载 ${'$'}url"
-              curl -fsSL --connect-timeout 20 --retry 2 --max-time 1800 -o "${'$'}tgz" "${'$'}url" || { echo "下载失败。可以把 ${'$'}file 导入工作区（文件页）后重试"; exit 1; }
+              got=""
+              for base in "https://npmmirror.com/mirrors/node/v${'$'}ver/" "https://nodejs.org/dist/v${'$'}ver/" "https://unofficial-builds.nodejs.org/download/release/v${'$'}ver/"; do
+                url="${'$'}base${'$'}file"
+                echo "下载 ${'$'}url"
+                if curl -fsSL --connect-timeout 20 --retry 2 --max-time 1800 -o "${'$'}tgz" "${'$'}url" && echo "${'$'}sha  ${'$'}tgz" | sha256sum -c - >/dev/null 2>&1; then got=1; break; fi
+                echo "这个源没有下载成功，换下一个源……"
+              done
+              [ -n "${'$'}got" ] || { echo "下载失败。可以把 ${'$'}file 导入工作区（文件页）后重试"; exit 1; }
             fi
             echo "${'$'}sha  ${'$'}tgz" | sha256sum -c - >/dev/null 2>&1 || { echo "安装包校验不符（不是官方的 ${'$'}file），已拒绝安装"; rm -f "${'$'}tgz"; exit 1; }
             rm -rf /tmp/node24-x "${'$'}dir.new" && mkdir -p /tmp/node24-x
-            tar -xJf "${'$'}tgz" -C /tmp/node24-x
-            mv "/tmp/node24-x/node-v${'$'}ver-linux-${'$'}narch-musl" "${'$'}dir.new"
+            # 官方包里的文件属于 uid 1000；普通用户解包时无法改属主，GNU tar 需显式跳过
+            if tar --version 2>/dev/null | grep -q GNU; then own=--no-same-owner; else own=; fi
+            tar ${'$'}own -xJf "${'$'}tgz" -C /tmp/node24-x
+            mv "/tmp/node24-x/node-v${'$'}ver-linux-${'$'}narch${'$'}libc" "${'$'}dir.new"
             rm -rf "${'$'}dir" && mv "${'$'}dir.new" "${'$'}dir"
             rm -rf /tmp/node24-x "${'$'}tgz"
             for b in node npm npx corepack; do ln -sfn "${'$'}dir/bin/${'$'}b" "/usr/local/bin/${'$'}b"; done
             mkdir -p /etc/profile.d
             echo "export PATH=\"${'$'}dir/bin:\${'$'}PATH\"" > /etc/profile.d/node24.sh
             echo "已安装 Node.js ${'$'}("${'$'}dir/bin/node" --version)"
+        """.trimIndent()
+
+        internal val TOOLS_UBUNTU: String = """
+            export HOME=/root
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y --no-install-recommends curl xz-utils libstdc++6 ca-certificates
         """.trimIndent()
 
         internal val DSH_INSTALL: String = """
@@ -122,14 +151,14 @@ private object Scripts {
 
         internal val NPM_REGISTRY_MIRROR: String = """
             export HOME=/workspace
-command -v npm >/dev/null 2>&1 || { echo "还没有安装 npm（先装「Node.js」套件）"; exit 1; }
+            command -v npm >/dev/null 2>&1 || { echo "还没有安装 npm（先装「Node.js」套件）"; exit 1; }
             npm config set registry https://registry.npmmirror.com
             echo "npm 源已切换为国内镜像（npmmirror）"
         """.trimIndent()
 
         internal val NPM_REGISTRY_OFFICIAL: String = """
             export HOME=/workspace
-command -v npm >/dev/null 2>&1 || { echo "还没有安装 npm（先装「Node.js」套件）"; exit 1; }
+            command -v npm >/dev/null 2>&1 || { echo "还没有安装 npm（先装「Node.js」套件）"; exit 1; }
             npm config set registry https://registry.npmjs.org
             echo "npm 源已切换为官方源"
         """.trimIndent()
@@ -222,20 +251,45 @@ internal object SuiteCatalog {
         ),
     )
 
-    fun byId(id: String): AppSuite? = suites.firstOrNull { it.id == id }
+    /**
+     * Ubuntu 24.04 的套件（包名逐一核对自 noble 的 arm64 源）。Ubuntu 源里没有 fastfetch；
+     * fd-find / bat 装好后命令名是 fdfind / batcat。
+     */
+    val ubuntuSuites: List<AppSuite> = listOf(
+        AppSuite("python", "Python 开发", "python3、pip 与虚拟环境（venv）", listOf("python3", "python3-pip", "python3-venv"), "约 20 MB"),
+        AppSuite("node", "Node.js 18", "Ubuntu 源里的 LTS 版本，含 npm / npx", listOf("nodejs", "npm"), "约 30 MB"),
+        AppSuite("cbuild", "C / C++ 工具链", "gcc、g++、make 与 libc 头文件（编译原生扩展需要）", listOf("build-essential"), "约 90 MB"),
+        AppSuite("git", "Git", "git 与 Git LFS", listOf("git", "git-lfs"), "约 15 MB"),
+        AppSuite("net", "网络工具", "curl、wget、ssh 客户端、rsync、jq、dig 与 CA 证书", listOf("curl", "wget", "openssh-client", "rsync", "jq", "bind9-dnsutils", "ca-certificates"), "约 5 MB"),
+        AppSuite("shell", "终端增强", "bash 补全、tmux、neovim、htop 与 rg / fd / fzf / bat", listOf("bash-completion", "tmux", "htop", "neovim", "ripgrep", "fd-find", "fzf", "bat"), "约 25 MB"),
+        AppSuite("rust", "Rust", "rustc 与 cargo", listOf("rustc", "cargo"), "约 120 MB"),
+        AppSuite("go", "Go", "Go 编译器与工具链", listOf("golang-go"), "约 150 MB"),
+        AppSuite("java", "Java 运行时", "OpenJDK 21（无图形界面）", listOf("openjdk-21-jre-headless"), "约 180 MB"),
+    )
+
+    fun forDistro(distro: Distro): List<AppSuite> = when (distro) {
+        Distro.ALPINE -> suites
+        Distro.UBUNTU -> ubuntuSuites
+    }
+
+    fun byId(id: String, distro: Distro = Distro.ALPINE): AppSuite? = forDistro(distro).firstOrNull { it.id == id }
 
     /**
      * 从 `apk info -e <pkg...>` 的输出判定哪些套件已完整安装。
      * apk 对每个**已安装**的包名输出一行；套件里的包全部在输出里才算已装。
      */
-    fun installedSuiteIds(apkInfoOutput: String, suites: List<AppSuite> = this.suites): Set<String> {
-        val installed = apkInfoOutput.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    fun installedSuiteIds(
+        checkOutput: String,
+        distro: Distro = Distro.ALPINE,
+        suites: List<AppSuite> = forDistro(distro),
+    ): Set<String> {
+        val installed = PkgOutput.parseInstalledCheck(checkOutput, distro)
         return suites.filter { suite -> suite.packages.all { it in installed } }.map { it.id }.toSet()
     }
 
-    /** 一次查询全部套件是否已安装的脚本（apk info -e 只列出已安装的包，其余静默跳过）。 */
-    fun checkScript(): String =
-        Scripts.SCRIPT_PREAMBLE + "apk info -e " + suites.flatMap { it.packages }.distinct().joinToString(" ")
+    /** 一次查询全部套件里的包是否已安装（argv，不经 shell；只列出已安装的包）。 */
+    fun checkArgv(distro: Distro = Distro.ALPINE): List<String> =
+        PkgCommands.of(distro).checkInstalled(forDistro(distro).flatMap { it.packages }.distinct())
 
     /** 清理 apk 下载缓存（/var/cache/apk 里的 .apk 文件），不改动已安装的软件。 */
     val cacheCleanScript: String get() = Scripts.SCRIPT_PREAMBLE + Scripts.APK_CACHE_CLEAN
@@ -258,7 +312,9 @@ internal class DeployRecipe(
     val summary: String,
     val usage: String,
     val size: String,
-    val steps: List<DeployStep>,
+    val tools: String,
+    val toolsUbuntu: String,
+    val body: List<DeployStep>,
     val checkScript: String,
     val launchCommand: String,
     val uninstallScript: String,
@@ -276,10 +332,9 @@ internal object DeployCatalog {
             summary = "开源的 AI 编程助手，终端界面；自带运行时，不依赖 Node.js",
             usage = "终端里运行 opencode；首次使用运行 opencode auth 登录或填写模型的 API Key",
             size = "约 80 MB",
-            steps = listOf(
-                DeployStep("准备下载工具", Scripts.SCRIPT_PREAMBLE + Scripts.SCRIPT_TOOLS),
-                DeployStep("下载并安装 OpenCode", Scripts.SCRIPT_PREAMBLE + Scripts.OPENCODE_INSTALL),
-            ),
+            tools = Scripts.SCRIPT_PREAMBLE + Scripts.SCRIPT_TOOLS,
+            toolsUbuntu = Scripts.SCRIPT_PREAMBLE + Scripts.TOOLS_UBUNTU,
+            body = listOf(DeployStep("下载并安装 OpenCode", Scripts.SCRIPT_PREAMBLE + Scripts.OPENCODE_INSTALL)),
             checkScript = Scripts.SCRIPT_PREAMBLE + Scripts.OPENCODE_CHECK,
             launchCommand = "cd /workspace && opencode",
             uninstallScript = Scripts.SCRIPT_PREAMBLE + Scripts.OPENCODE_UNINSTALL,
@@ -290,8 +345,9 @@ internal object DeployCatalog {
             summary = "DeepSeek 开源的智能体运行时（dsh）：网页界面 + 命令行，需先装 Node.js 24",
             usage = "运行 dsh web --no-open，再用手机浏览器打开 http://127.0.0.1:3080；首次使用在网页「设置」里填写 DeepSeek API Key",
             size = "约 33 MB + npm 包",
-            steps = listOf(
-                DeployStep("准备下载工具", Scripts.SCRIPT_PREAMBLE + Scripts.SCRIPT_TOOLS),
+            tools = Scripts.SCRIPT_PREAMBLE + Scripts.SCRIPT_TOOLS,
+            toolsUbuntu = Scripts.SCRIPT_PREAMBLE + Scripts.TOOLS_UBUNTU,
+            body = listOf(
                 DeployStep("安装 Node.js 24 运行时", Scripts.SCRIPT_PREAMBLE + Scripts.NODE24_INSTALL),
                 DeployStep("安装 DeepSeek Harness", Scripts.SCRIPT_PREAMBLE + Scripts.DSH_INSTALL),
             ),
@@ -302,6 +358,10 @@ internal object DeployCatalog {
     )
 
     fun byId(id: String): DeployRecipe? = recipes.firstOrNull { it.id == id }
+
+    /** 按发行版给出部署步骤：第一步装好下载 / 解压工具，其后是各方案自己的步骤。 */
+    fun steps(recipe: DeployRecipe, distro: Distro): List<DeployStep> =
+        listOf(DeployStep("准备基础工具", if (distro == Distro.ALPINE) recipe.tools else recipe.toolsUbuntu)) + recipe.body
 
     /** 把 npm 源切换为国内镜像（[mirror] = true）或官方源；写入的是交互 shell 的 ~/.npmrc。 */
     fun npmRegistryScript(mirror: Boolean): String =

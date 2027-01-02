@@ -1,5 +1,6 @@
 package com.abyss.plugin.linux.ui
 
+import com.abyss.plugin.linux.asset.Distro
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -64,9 +65,9 @@ class SuiteCatalogTest {
             AppSuite("a", "A", "", listOf("x", "y"), ""),
             AppSuite("b", "B", "", listOf("z"), ""),
         )
-        assertEquals(setOf("b"), SuiteCatalog.installedSuiteIds("x\nz\n", suites))
-        assertEquals(setOf("a", "b"), SuiteCatalog.installedSuiteIds("y\nx\nz\n", suites))
-        assertEquals(emptySet<String>(), SuiteCatalog.installedSuiteIds("", suites))
+        assertEquals(setOf("b"), SuiteCatalog.installedSuiteIds("x\nz\n", suites = suites, distro = Distro.ALPINE))
+        assertEquals(setOf("a", "b"), SuiteCatalog.installedSuiteIds("y\nx\nz\n", suites = suites, distro = Distro.ALPINE))
+        assertEquals(emptySet<String>(), SuiteCatalog.installedSuiteIds("", suites = suites, distro = Distro.ALPINE))
     }
 
     @Test
@@ -79,10 +80,11 @@ class SuiteCatalogTest {
             assertTrue("套件 ${it.id} 没有包", it.packages.isNotEmpty())
             assertEquals("套件 ${it.id} 有重复包", it.packages.size, it.packages.toSet().size)
         }
-        assertTrue(
-            "状态检查脚本应以覆盖全部套件包的 apk info -e 结尾",
-            SuiteCatalog.checkScript().endsWith("apk info -e " + SuiteCatalog.suites.flatMap { it.packages }.distinct().joinToString(" ")),
-        )
+        // 状态检查命令覆盖全部套件的包（argv 形式，不经 shell）
+        assertEquals("apk", SuiteCatalog.checkArgv(Distro.ALPINE).first())
+        assertEquals(SuiteCatalog.suites.flatMap { it.packages }.distinct(), SuiteCatalog.checkArgv(Distro.ALPINE).drop(3))
+        assertEquals(SuiteCatalog.ubuntuSuites.flatMap { it.packages }.distinct(), SuiteCatalog.checkArgv(Distro.UBUNTU).drop(3))
+        assertEquals(9, SuiteCatalog.forDistro(Distro.UBUNTU).size)
         assertTrue(SuiteCatalog.cacheCleanScript.contains("apk cache clean"))
         assertTrue(DeployCatalog.npmRegistryScript(mirror = true).contains("registry.npmmirror.com"))
         assertTrue(DeployCatalog.npmRegistryScript(mirror = false).contains("registry.npmjs.org"))
@@ -93,8 +95,12 @@ class SuiteCatalogTest {
     @Test
     fun `每个方案都有步骤 版本检查 启动命令与卸载脚本`() {
         DeployCatalog.recipes.forEach { recipe ->
-            assertTrue("${recipe.id} 没有步骤", recipe.steps.isNotEmpty())
-            assertTrue(recipe.steps.all { it.script.isNotBlank() && it.label.isNotBlank() })
+            val steps = DeployCatalog.steps(recipe, Distro.ALPINE)
+            assertTrue("${recipe.id} 没有步骤", steps.isNotEmpty())
+            assertTrue(steps.all { it.script.isNotBlank() && it.label.isNotBlank() })
+            // 两个发行版的第一步都是准备基础工具，且各用各的包管理器
+            assertTrue(DeployCatalog.steps(recipe, Distro.ALPINE).first().script.contains("apk add"))
+            assertTrue(DeployCatalog.steps(recipe, Distro.UBUNTU).first().script.contains("apt-get install"))
             assertTrue(recipe.checkScript.contains("command -v"))
             assertTrue(recipe.launchCommand.startsWith("cd /workspace && "))
             assertTrue(recipe.uninstallScript.contains("rm -f /usr/local/bin/"))
@@ -103,7 +109,8 @@ class SuiteCatalogTest {
 
     @Test
     fun `所有脚本都自带 PATH 与 HOME 不依赖登录环境 也不走 GitHub 下载`() {
-        val scripts = DeployCatalog.recipes.flatMap { it.steps.map { s -> s.script } } +
+        val scripts = DeployCatalog.recipes.flatMap { r -> DeployCatalog.steps(r, Distro.ALPINE).map { s -> s.script } } +
+            DeployCatalog.recipes.flatMap { r -> DeployCatalog.steps(r, Distro.UBUNTU).map { s -> s.script } } +
             DeployCatalog.recipes.map { it.checkScript } +
             DeployCatalog.recipes.map { it.uninstallScript }
         scripts.forEach { script ->
@@ -116,7 +123,7 @@ class SuiteCatalogTest {
     @Test
     fun `OpenCode 不需要 Node 并安装 musl 平台包与其依赖`() {
         val opencode = DeployCatalog.byId("opencode")!!
-        val text = opencode.steps.joinToString("\n") { it.script }
+        val text = DeployCatalog.steps(opencode, Distro.ALPINE).joinToString("\n") { it.script }
         assertFalse(text.contains("npm install"))
         assertTrue(text.contains("opencode-linux-"))
         assertTrue(text.contains("-musl"))
@@ -127,8 +134,8 @@ class SuiteCatalogTest {
     @Test
     fun `DeepSeek Harness 用 Node 24 的 musl 构建并校验固定摘要`() {
         val dsh = DeployCatalog.byId("dsh")!!
-        val nodeStep = dsh.steps.first { it.label.contains("Node") }.script
-        val dshStep = dsh.steps.first { it.label.contains("DeepSeek") }.script
+        val nodeStep = dsh.body.first { it.label.contains("Node") }.script
+        val dshStep = dsh.body.first { it.label.contains("DeepSeek") }.script
         assertTrue(nodeStep.contains("ver=24.24.0"))
         assertTrue(nodeStep.contains("node-v\$ver-linux-"))
         assertTrue(nodeStep.contains("sha256sum -c"))

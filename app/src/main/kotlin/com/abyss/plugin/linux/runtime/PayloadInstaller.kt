@@ -2,11 +2,17 @@ package com.abyss.plugin.linux.runtime
 
 import android.content.Context
 import com.abyss.plugin.linux.asset.BundledAssets
+import com.abyss.plugin.linux.asset.Distro
+import com.abyss.plugin.linux.asset.UbuntuBase
 import com.abyss.plugin.linux.asset.TarExtractor
 import com.abyss.plugin.linux.asset.VerifiedPayload
 import com.abyss.plugin.linux.domain.proot.ProotDomain
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 
 /** 应用私有目录内的运行时布局（filesDir 下）。 */
 internal class RuntimePaths(private val base: File) {
@@ -21,8 +27,9 @@ internal class RuntimePaths(private val base: File) {
     val engineInstalled: Boolean
         get() = engine.isFile && engine.canExecute() && engineStamp.isFile
 
-    val rootfsInstalled: Boolean
-        get() = rootfsStamp.isFile && rootfsStamp.readText().trim() == BundledAssets.ROOTFS_SHA256
+    /** 根文件系统是否已是该发行版（标记文件记录发行版与镜像摘要）。 */
+    fun rootfsInstalled(distro: Distro): Boolean =
+        rootfsStamp.isFile && rootfsStamp.readText().trim() == rootfsStampOf(distro)
 
     /**
      * 重置：删除已解包的引擎、根文件系统、会话工作区与探测临时目录。
@@ -35,8 +42,23 @@ internal class RuntimePaths(private val base: File) {
     }
 }
 
-/** 把随 APK 分发的引擎与根文件系统解到应用私有目录；根文件系统落盘前校验整包 sha256。 */
+/**
+ * 安装引擎与根文件系统到应用私有目录：Alpine 随 APK 分发（解包前校验整包摘要）；Ubuntu 在首次使用时
+ * 从镜像站下载基础镜像（支持断点续传，校验钉死的摘要后才解包）。
+ */
 internal class PayloadInstaller(private val context: Context, private val paths: RuntimePaths) {
+
+    /** 根文件系统标记文件的内容：发行版 + 镜像摘要，二者任一变化都视为需要重装。 */
+    private fun rootfsStampOf(distro: Distro): String = when (distro) {
+        Distro.ALPINE -> "${distro.id}:${BundledAssets.ROOTFS_SHA256}"
+        Distro.UBUNTU -> "${distro.id}:${UbuntuBase.SHA256}"
+    }
+
+    /** 软件源配置文件在容器内的路径。 */
+    private fun repositoriesPath(distro: Distro): String = when (distro) {
+        Distro.ALPINE -> "etc/apk/repositories"
+        Distro.UBUNTU -> "etc/apt/sources.list.d/ubuntu.sources"
+    }
 
     sealed class Install {
         data object Ready : Install()
@@ -76,33 +98,51 @@ internal class PayloadInstaller(private val context: Context, private val paths:
      * 吞成「根文件系统解包失败」—— 真机首装必败而 JVM 单测全绿（ByteArrayInputStream 的
      * close 是空操作）。回归测试见 `asset/.../VerifiedPayloadTest`。
      */
-    fun ensureRootfs(repositories: String): Install {
-        if (paths.rootfsInstalled) return Install.Ready
+    fun ensureRootfs(
+        distro: Distro,
+        repositories: String,
+        onProgress: (stage: String, percent: Int) -> Unit = { _, _ -> },
+    ): Install {
+        if (paths.rootfsInstalled(distro)) return Install.Ready
+        onProgress(if (distro == Distro.ALPINE) "正在解包 Alpine" else "正在下载 Ubuntu 基础镜像", 0)
         val staging = File(paths.rootfs.parentFile, "rootfs.new-${System.currentTimeMillis()}")
         val stagedArchive = File(paths.cache, "rootfs-download.tar.gz")
         try {
             paths.rootfs.parentFile?.mkdirs()
             staging.deleteRecursively()
             if (!staging.mkdirs()) return Install.Failed("E_ASSET_FORMAT", "无法创建根文件系统暂存目录")
-            val name = BundledAssets.resolveRootfsFileName(context.assets.list("rootfs").orEmpty().toList())
-                ?: return Install.Failed("E_ASSET_INDEX_BAD", "APK 内找不到根文件系统资产")
-            val verified = context.assets.open("rootfs/$name").use { input ->
-                VerifiedPayload.stageAny(input, stagedArchive, BundledAssets.ROOTFS_DIGESTS) != null
-            }
-            if (!verified) {
-                stagedArchive.delete()
-                return Install.Failed("E_ASSET_WHOLE_HASH", "根文件系统整包哈希不符，已拒绝安装（APK 可能已损坏，请重装插件）")
+            if (distro == Distro.ALPINE) {
+                val name = BundledAssets.resolveRootfsFileName(context.assets.list("rootfs").orEmpty().toList())
+                    ?: return Install.Failed("E_ASSET_INDEX_BAD", "APK 内找不到根文件系统资产")
+                val verified = context.assets.open("rootfs/$name").use { input ->
+                    VerifiedPayload.stageAny(input, stagedArchive, BundledAssets.ROOTFS_DIGESTS) != null
+                }
+                if (!verified) {
+                    stagedArchive.delete()
+                    return Install.Failed("E_ASSET_WHOLE_HASH", "根文件系统整包哈希不符，已拒绝安装（APK 可能已损坏，请重装插件）")
+                }
+                onProgress("正在解包 Alpine", 50)
+            } else {
+                if (!downloadUbuntu(stagedArchive, onProgress)) {
+                    return Install.Failed(
+                        "E_ASSET_DOWNLOAD",
+                        "Ubuntu 基础镜像下载失败：请检查网络后点「重试」（已下载的部分会保留并续传）",
+                    )
+                }
+                onProgress("正在解包 Ubuntu", 96)
             }
             FileInputStream(stagedArchive).use { archive -> TarExtractor.extractAuto(archive, staging) }
-            writeText(File(staging, "etc/apk/repositories"), repositories)
-            if (!File(staging, "etc/resolv.conf").exists()) {
-                writeText(File(staging, "etc/resolv.conf"), RESOLV_CONF)
+            writeText(File(staging, repositoriesPath(distro)), repositories)
+            val resolv = File(staging, "etc/resolv.conf")
+            // Ubuntu 镜像里的 resolv.conf 是空文件，Alpine 没有；为空 / 不存在都写入公共解析器
+            if (!resolv.exists() || resolv.length() == 0L) {
+                writeText(resolv, RESOLV_CONF)
             }
             paths.rootfs.deleteRecursively()
             if (!staging.renameTo(paths.rootfs)) {
                 return Install.Failed("E_ASSET_FORMAT", "根文件系统落盘失败")
             }
-            File(paths.rootfs, ".abyss-rootfs").writeText(BundledAssets.ROOTFS_SHA256)
+            File(paths.rootfs, ".abyss-rootfs").writeText(rootfsStampOf(distro))
             return Install.Ready
         } catch (e: TarExtractor.UnsafeEntryException) {
             return Install.Failed("E_ASSET_FORMAT", "根文件系统含越界条目：${e.message}")
@@ -114,9 +154,72 @@ internal class PayloadInstaller(private val context: Context, private val paths:
         }
     }
 
-    /** 镜像切换后改写已安装根文件系统的 apk 源（未安装时由安装流程写入）。 */
-    fun applyRepositories(repositories: String) {
-        writeText(File(paths.rootfs, "etc/apk/repositories"), repositories)
+    /** 镜像切换后改写已安装根文件系统的软件源（未安装时由安装流程写入）。 */
+    fun applyRepositories(distro: Distro, repositories: String) {
+        if (!paths.rootfs.isDirectory) return
+        writeText(File(paths.rootfs, repositoriesPath(distro)), repositories)
+    }
+
+    /**
+     * 下载 Ubuntu 基础镜像：按镜像站顺序尝试，断点续传（Range），下载完成校验钉死的 SHA-256。
+     * 失败时保留已下载的部分，下次继续。
+     */
+    private fun downloadUbuntu(target: File, onProgress: (String, Int) -> Unit): Boolean {
+        val partial = File(target.path + ".part")
+        target.delete()
+        for (url in UbuntuBase.downloadUrls()) {
+            try {
+                val have = if (partial.isFile) partial.length() else 0L
+                val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 20_000
+                    readTimeout = 60_000
+                    instanceFollowRedirects = true
+                    if (have > 0) setRequestProperty("Range", "bytes=$have-")
+                }
+                val code = try {
+                    connection.responseCode
+                } catch (e: IOException) {
+                    connection.disconnect()
+                    continue
+                }
+                if (code == 416 && have > 0) {
+                    // 本地的残留与服务器对不上：丢弃后从这台镜像重新下载
+                    partial.delete()
+                    connection.disconnect()
+                    continue
+                }
+                if (code != 200 && code != 206) {
+                    connection.disconnect()
+                    continue
+                }
+                val append = code == 206 && have > 0
+                if (!append) partial.delete()
+                val remaining = connection.contentLengthLong
+                val total = if (append) have + remaining else remaining
+                var done = if (append) have else 0L
+                connection.inputStream.use { input ->
+                    FileOutputStream(partial, append).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                            done += count
+                            if (total > 0) onProgress("正在下载 Ubuntu 基础镜像", (done * 95 / total).toInt().coerceIn(0, 95))
+                        }
+                    }
+                }
+                connection.disconnect()
+                if (VerifiedPayload.sha256Hex(partial) == UbuntuBase.SHA256) {
+                    if (partial.renameTo(target)) return true
+                } else {
+                    partial.delete()
+                }
+            } catch (e: IOException) {
+                // 换下一个镜像站；已下载的部分留给续传
+            }
+        }
+        return false
     }
 
     /** 已安装引擎的 sha256；交给 Shell 宿主在部署后复核。 */

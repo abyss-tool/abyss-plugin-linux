@@ -61,7 +61,7 @@ object LinuxCommands {
     /** rootfs 内自检命令（E2E-01：`echo ok` / `apk --version`）。 */
     fun smokeTestArgv(): List<List<String>> = listOf(
         listOf("echo", "ok"),
-        listOf("apk", "--version"),
+        listOf("/bin/sh", "-c", "test -r /etc/os-release"),
     )
 
     // ── 会话启动模板（引擎拉起由 :domain-proot / :domain-qemu 承载）────

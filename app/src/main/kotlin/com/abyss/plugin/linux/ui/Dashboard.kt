@@ -60,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.abyss.plugin.linux.asset.ApkMirror
+import com.abyss.plugin.linux.asset.Distro
 import com.abyss.plugin.linux.runtime.PhantomProcessGuard
 import com.abyss.plugin.linux.asset.BundledAssets
 import com.abyss.plugin.linux.probe.EngineProbe
@@ -142,6 +143,8 @@ internal fun Dashboard(controller: DashboardController, frame: Int, initialTab: 
     val tab = remember { mutableIntStateOf(initialTab) }
     val snackbar = remember { SnackbarHostState() }
     var showMirrorDialog by remember { mutableStateOf(false) }
+    var showDistroDialog by remember { mutableStateOf(false) }
+    var pendingDistro by remember { mutableStateOf<Distro?>(null) }
     var showResetDialog by remember { mutableStateOf(false) }
     val shownMessage = remember { mutableStateOf("") }
 
@@ -204,6 +207,7 @@ internal fun Dashboard(controller: DashboardController, frame: Int, initialTab: 
                     controller,
                     onOpenTerminal = { tab.intValue = DashTab.TERMINAL.index },
                     onMirrorClick = { showMirrorDialog = true },
+                    onDistroClick = { showDistroDialog = true },
                     onResetClick = { showResetDialog = true },
                 )
             }
@@ -232,10 +236,58 @@ internal fun Dashboard(controller: DashboardController, frame: Int, initialTab: 
         )
     }
 
+    if (showDistroDialog) {
+        AlertDialog(
+            onDismissRequest = { showDistroDialog = false },
+            title = { Text("Linux 发行版") },
+            text = {
+                Column {
+                    Distro.entries.forEach { option ->
+                        ListItem(
+                            leadingContent = {
+                                RadioButton(
+                                    selected = controller.distro == option,
+                                    onClick = {
+                                        showDistroDialog = false
+                                        if (option != controller.distro) pendingDistro = option
+                                    },
+                                )
+                            },
+                            headlineContent = { Text(option.label) },
+                            supportingContent = { Text(option.blurb) },
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text("切换会重新安装系统：容器内已安装的软件会被清空，工作区里的文件保留。")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDistroDialog = false }) { Text("关闭") }
+            },
+        )
+    }
+
+    pendingDistro?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDistro = null },
+            title = { Text("切换到 ${target.label}？") },
+            text = { Text("将删除当前的 ${controller.distro.label} 系统并重新安装，容器内已安装的软件会被清空；工作区里的文件保留。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDistro = null
+                        controller.switchDistro(target)
+                    },
+                ) { Text("切换并重装") }
+            },
+            dismissButton = { TextButton(onClick = { pendingDistro = null }) { Text("取消") } },
+        )
+    }
+
     if (showMirrorDialog) {
         AlertDialog(
             onDismissRequest = { showMirrorDialog = false },
-            title = { Text("apk 镜像源") },
+            title = { Text("软件源") },
             text = {
                 Column {
                     ApkMirror.entries.forEach { option ->
@@ -254,7 +306,7 @@ internal fun Dashboard(controller: DashboardController, frame: Int, initialTab: 
                         )
                     }
                     Spacer(Modifier.height(8.dp))
-                    Text("切换后会重写容器内的 /etc/apk/repositories，下次安装软件包时生效。")
+                    Text("同时作用于 Alpine（apk）与 Ubuntu（apt）；切换后下次安装软件包时生效。")
                 }
             },
             confirmButton = {
@@ -269,14 +321,14 @@ internal fun Dashboard(controller: DashboardController, frame: Int, initialTab: 
  * 面向用户只说「能不能用、下一步做什么」；执行宿主、组件版本、执行域等诊断信息默认折叠。
  */
 @Composable
-private fun SettingsTab(controller: DashboardController, onOpenTerminal: () -> Unit, onMirrorClick: () -> Unit, onResetClick: () -> Unit) {
+private fun SettingsTab(controller: DashboardController, onOpenTerminal: () -> Unit, onMirrorClick: () -> Unit, onDistroClick: () -> Unit, onResetClick: () -> Unit) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { StatusCard(controller, onOpenTerminal) }
-        item { QuickSettingsCard(controller, onMirrorClick) }
+        item { QuickSettingsCard(controller, onMirrorClick, onDistroClick) }
         item { PhantomProcessCard(controller) }
         item { StorageRow(controller) }
         item { DiagnosticsCard(controller) }
@@ -300,7 +352,16 @@ private fun StatusCard(controller: DashboardController, onOpenTerminal: () -> Un
     val degraded = info.assetsReady && decision?.level == EngineProbe.Level.SHELL
     val shizuku = info.shizukuState
     val (title, subtitle) = when {
-        controller.busy -> "正在准备运行环境" to "首次启动需要解包并校验内置组件，通常几秒钟。"
+        controller.busy -> {
+            val progress = controller.installProgress
+            "正在安装 ${controller.distro.label}" to if (progress == null) {
+                "正在准备运行环境，请稍候。"
+            } else if (progress.first.startsWith("正在下载") && progress.second in 1..94) {
+                "${progress.first} ${progress.second}%"
+            } else {
+                "${progress.first}……"
+            }
+        }
         !info.assetsReady -> "内置组件未就绪" to "解包或校验失败。点右上角刷新重试；仍失败请重置运行环境或重装插件。"
         ready -> "Linux 环境已就绪" to "可以直接使用终端、安装软件包、管理文件。"
         degraded -> "Linux 环境可用（单命令模式）" to "应用沙箱内无法启动引擎，现由 Shizuku 代为运行：软件包与文件照常，终端只能逐条执行命令。"
@@ -316,7 +377,12 @@ private fun StatusCard(controller: DashboardController, onOpenTerminal: () -> Un
             Text(title, style = MaterialTheme.typography.titleLarge)
             Text(subtitle, style = MaterialTheme.typography.bodyMedium)
             if (controller.busy) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                val percent = controller.installProgress?.second
+                if (percent != null && percent > 0) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), progress = { percent / 100f })
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     when {
@@ -338,11 +404,16 @@ private fun StatusCard(controller: DashboardController, onOpenTerminal: () -> Un
 
 /** 快捷设置：镜像源 / 终端字号 / 启动动画 / 高级（优先 Shizuku）。 */
 @Composable
-private fun QuickSettingsCard(controller: DashboardController, onMirrorClick: () -> Unit) {
+private fun QuickSettingsCard(controller: DashboardController, onMirrorClick: () -> Unit, onDistroClick: () -> Unit) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(vertical = 4.dp)) {
             ListItem(
-                headlineContent = { Text("apk 镜像源") },
+                headlineContent = { Text("Linux 发行版") },
+                supportingContent = { Text(controller.distro.blurb) },
+                trailingContent = { TextButton(onClick = onDistroClick, enabled = !controller.busy) { Text("切换") } },
+            )
+            ListItem(
+                headlineContent = { Text("软件源") },
                 supportingContent = { Text(controller.mirror.label) },
                 trailingContent = { TextButton(onClick = onMirrorClick) { Text("切换") } },
             )
