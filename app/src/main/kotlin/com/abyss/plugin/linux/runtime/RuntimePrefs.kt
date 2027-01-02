@@ -53,6 +53,13 @@ internal class RuntimePrefs(context: Context) {
             prefs.edit().putBoolean(KEY_SPLASH, value).apply()
         }
 
+    /** 息屏时保持 CPU 运行（下载 / 安装期间任务不暂停；更耗电，默认关）。 */
+    var keepAwake: Boolean
+        get() = prefs.getBoolean(KEY_KEEP_AWAKE, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_KEEP_AWAKE, value).apply()
+        }
+
     companion object {
         const val FILE_NAME: String = "abyss_linux_runtime"
         const val KEY_MIRROR: String = "mirror"
@@ -60,6 +67,7 @@ internal class RuntimePrefs(context: Context) {
         const val KEY_KEEP_WORKSPACE: String = "keep_workspace"
         const val KEY_FONT_SIZE: String = "font_size_sp"
         const val KEY_SPLASH: String = "splash_enabled"
+        const val KEY_KEEP_AWAKE: String = "keep_awake"
         const val DEFAULT_FONT_SIZE_SP: Float = 13f
     }
 }

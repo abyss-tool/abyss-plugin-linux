@@ -2,6 +2,8 @@ package com.abyss.plugin.linux.runtime
 
 import android.app.Application
 import android.content.Context
+import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import com.abyss.plugin.linux.asset.ApkMirror
 import com.abyss.plugin.linux.asset.BundledAssets
 import com.abyss.plugin.linux.domain.proot.ExecRunner
@@ -27,6 +29,7 @@ import com.abyss.plugin.linux.shizuku.ShellUserService
 import com.abyss.plugin.linux.shizuku.ShizukuBridge
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 运行时内核：载荷安装 → 宿主自检 → 会话表。进程内单例，由前台服务与面板共用。
@@ -59,6 +62,18 @@ internal class RuntimeKernel private constructor(private val app: Application) {
             field = value
             prefs.preferShell = value
         }
+
+    /** 息屏时保持 CPU 运行（持久化，默认关）：开启即持有部分唤醒锁，关闭即释放。 */
+    @Volatile
+    var keepAwake: Boolean = prefs.keepAwake
+        set(value) {
+            field = value
+            prefs.keepAwake = value
+            applyWakeLock()
+        }
+
+    private var wakeLock: PowerManager.WakeLock? = null
+    private val shellCommandCounter = AtomicInteger()
 
     /** 会话关闭后是否保留工作区文件（持久化）。 */
     @Volatile
@@ -351,7 +366,65 @@ internal class RuntimeKernel private constructor(private val app: Application) {
 
     fun shutdown() {
         sessions.values.toList().forEach { it.shutdown("服务停止") }
+        releaseWakeLock()
         ShizukuBridge.release()
+    }
+
+    /** 按开关持有 / 释放部分唤醒锁（只保持 CPU 运行，不点亮屏幕）。 */
+    private fun applyWakeLock() {
+        if (!keepAwake) {
+            releaseWakeLock()
+            return
+        }
+        val lock = wakeLock ?: app.getSystemService(PowerManager::class.java)
+            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AbyssLinux:runtime")
+            ?.apply { setReferenceCounted(false) }
+            ?.also { wakeLock = it }
+            ?: return
+        if (!lock.isHeld) lock.acquire()
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { lock -> runCatching { if (lock.isHeld) lock.release() } }
+        wakeLock = null
+    }
+
+    /**
+     * 以 Shizuku 的 shell 身份执行一条宿主命令并返回标准输出；Shizuku 未授权 / 服务连不上 /
+     * 命令失败 → null。阻塞调用，须在工作线程执行。`settings`、`device_config` 这类系统开关
+     * 只有 shell 身份能改，所以经这里执行。
+     */
+    fun runShellCommand(argv: List<String>, timeoutMs: Long = SHELL_COMMAND_TIMEOUT_MS): String? {
+        val service = shellService() ?: return null
+        val base = ShellUserService.SHELL_BASE
+        runCatching { service.mkdir("$base/run") }
+        val pipe = ParcelFileDescriptor.createPipe()
+        val pid = service.run(
+            argv.toTypedArray(),
+            arrayOf("PATH=/system/bin"),
+            "",
+            "$base/run/pid-sys-${shellCommandCounter.incrementAndGet()}",
+            ShellUserService.devNull(),
+            pipe[1],
+            ShellUserService.devNull(),
+        )
+        runCatching { pipe[1].close() }
+        if (pid <= 0) {
+            runCatching { pipe[0].close() }
+            return null
+        }
+        val watchdog = Thread {
+            runCatching {
+                Thread.sleep(timeoutMs)
+                service.kill(pid)
+            }
+        }.apply { isDaemon = true; start() }
+        val output = runCatching {
+            ParcelFileDescriptor.AutoCloseInputStream(pipe[0]).use { it.readBytes().toString(Charsets.UTF_8) }
+        }.getOrDefault("")
+        val code = runCatching { service.waitFor(pid) }.getOrDefault(-1)
+        watchdog.interrupt()
+        return if (code == 0) output else null
     }
 
     companion object {
@@ -360,6 +433,9 @@ internal class RuntimeKernel private constructor(private val app: Application) {
         /** 面板自用本地会话的固定 id（工作区 `work/<id>` 随之稳定，跨面板重开保留）。 */
         const val LOCAL_SESSION_ID = "local-panel"
         const val PROBE_TIMEOUT_SEC = 20
+
+        /** 宿主命令（读 / 改系统开关）的超时：这些命令本身应瞬时返回。 */
+        const val SHELL_COMMAND_TIMEOUT_MS: Long = 10_000L
         const val PROOT_COLD_START_MS = 8000
 
         /** 冷启动预期的单一事实源（收口 v1 时代 `20000 vs 180000` 的口径矛盾，DS §2.3）。 */

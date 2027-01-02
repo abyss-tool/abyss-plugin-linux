@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
 import android.system.Os
@@ -13,6 +14,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import com.abyss.plugin.linux.asset.ApkMirror
 import com.abyss.plugin.linux.probe.EngineProbe
 import com.abyss.plugin.linux.runtime.LinuxSessionImpl
+import com.abyss.plugin.linux.runtime.PhantomProcessGuard
 import com.abyss.plugin.linux.runtime.RuntimeKernel
 import com.abyss.plugin.linux.runtime.api.AbyssErrorCodes
 import com.abyss.plugin.linux.runtime.api.Diagnostic
@@ -262,6 +264,94 @@ internal class DashboardController(
         splashEnabled = value
         kernel.splashEnabled = value
         postMessage(if (value) "下次打开面板时播放启动动画" else "已关闭启动动画")
+    }
+
+    // ── 系统子进程限制（幻影进程管理）与息屏续跑 ─────────────────────────
+
+    @Volatile
+    var keepAwake: Boolean = kernel.keepAwake
+        private set
+
+    /** 息屏时保持 CPU 运行：开关即持有 / 释放部分唤醒锁（只保持 CPU，不点亮屏幕）。 */
+    fun setKeepAwake(value: Boolean) {
+        kernel.keepAwake = value
+        keepAwake = kernel.keepAwake
+        postMessage(if (value) "息屏时继续运行（更耗电）" else "息屏后系统可休眠")
+    }
+
+    /** 设备的 Android 版本号（Build.VERSION.SDK_INT），决定子进程限制的处理方式。 */
+    val sdkInt: Int get() = Build.VERSION.SDK_INT
+
+    /** 这台设备是否存在子进程限制（Android 12 起）。 */
+    val phantomApplicable: Boolean get() = PhantomProcessGuard.applicable(Build.VERSION.SDK_INT)
+
+    /** 子进程限制的当前状态；null = 还没检测。 */
+    @Volatile
+    var phantomState: PhantomProcessGuard.State? = null
+        private set
+
+    /** 正在检测 / 正在关闭子进程限制。 */
+    @Volatile
+    var phantomBusy: Boolean = false
+        private set
+
+    /** Shizuku 是否已授权（一键关闭需要它提供的 shell 身份）。 */
+    @Volatile
+    var shizukuGranted: Boolean = ShizukuBridge.granted()
+        private set
+
+    /** 没有 Shizuku 时的手动关闭步骤（随 Android 版本变化）。 */
+    fun phantomManualSteps(): List<String> = PhantomProcessGuard.manualSteps(sdkInt)
+
+    /** 检测子进程限制是否在生效（经 Shizuku 读系统开关；没授权时状态为未知）。 */
+    fun refreshPhantomState() {
+        if (!phantomApplicable || phantomBusy) return
+        launchQuiet {
+            shizukuGranted = ShizukuBridge.granted()
+            val raw = kernel.runShellCommand(PhantomProcessGuard.checkArgv())
+            phantomState = raw?.let { PhantomProcessGuard.stateOf(it) } ?: PhantomProcessGuard.State.UNKNOWN
+        }
+    }
+
+    /** 一键关闭子进程限制（需 Shizuku 授权）；失败时给出原因，面板同时提供手动步骤。 */
+    fun applyPhantomRemedy() {
+        if (phantomBusy) return
+        launchQuiet {
+            shizukuGranted = ShizukuBridge.granted()
+            val failed = PhantomProcessGuard.remedyCommands(Build.VERSION.SDK_INT).firstOrNull { command ->
+                kernel.runShellCommand(command) == null
+            }
+            if (failed == null) {
+                phantomState = PhantomProcessGuard.State.DISABLED
+                postMessage("已关闭系统的子进程限制，重启手机后生效")
+            } else {
+                phantomState = PhantomProcessGuard.State.UNKNOWN
+                postMessage("执行失败：请确认 Shizuku 正在运行并已授权，或按「手动关闭」的步骤操作")
+            }
+        }
+    }
+
+    /** 授予 Shizuku 后重新检测（回调里先刷新授权状态，再读系统开关）。 */
+    fun requestShizukuForPhantom() {
+        ShizukuBridge.requestPermission { granted ->
+            shizukuGranted = granted
+            refreshPhantomState()
+        }
+    }
+
+    /** 后台执行一段短任务并置 [phantomBusy]（不占用面板的主忙碌标志）。 */
+    private fun launchQuiet(block: () -> Unit) {
+        if (phantomBusy) return
+        phantomBusy = true
+        notifyChanged()
+        executor.execute {
+            try {
+                runCatching { block() }
+            } finally {
+                phantomBusy = false
+                notifyChanged()
+            }
+        }
     }
 
     /** 重播启动动画：在当前终端上原地播放，播放期间的输出照常暂存、落幕后放出。 */

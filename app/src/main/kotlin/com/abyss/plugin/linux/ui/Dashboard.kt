@@ -60,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.abyss.plugin.linux.asset.ApkMirror
+import com.abyss.plugin.linux.runtime.PhantomProcessGuard
 import com.abyss.plugin.linux.asset.BundledAssets
 import com.abyss.plugin.linux.probe.EngineProbe
 import com.abyss.plugin.linux.runtime.RuntimeKernel
@@ -276,6 +277,7 @@ private fun SettingsTab(controller: DashboardController, onOpenTerminal: () -> U
     ) {
         item { StatusCard(controller, onOpenTerminal) }
         item { QuickSettingsCard(controller, onMirrorClick) }
+        item { PhantomProcessCard(controller) }
         item { StorageRow(controller) }
         item { DiagnosticsCard(controller) }
         item { AboutCard(controller.info) }
@@ -381,6 +383,21 @@ private fun QuickSettingsCard(controller: DashboardController, onMirrorClick: ()
                 },
             )
             ListItem(
+                headlineContent = { Text("息屏继续运行") },
+                supportingContent = {
+                    Text(
+                        if (controller.keepAwake) {
+                            "已开启：息屏时 CPU 不休眠，下载、安装与服务不会因锁屏而暂停；更耗电。"
+                        } else {
+                            "默认关闭：息屏后系统可休眠，进行中的下载 / 安装会暂停到点亮屏幕。长时间任务建议开启。"
+                        },
+                    )
+                },
+                trailingContent = {
+                    Switch(checked = controller.keepAwake, onCheckedChange = { controller.setKeepAwake(it) })
+                },
+            )
+            ListItem(
                 headlineContent = { Text("优先使用 Shizuku（高级）") },
                 supportingContent = {
                     Text(
@@ -395,6 +412,70 @@ private fun QuickSettingsCard(controller: DashboardController, onMirrorClick: ()
                     Switch(checked = controller.preferShell, onCheckedChange = { controller.setPreferShell(it) })
                 },
             )
+        }
+    }
+}
+
+/**
+ * 系统子进程限制：Android 12 起系统会直接杀掉应用派生的子进程（全机超过 32 个或持续占用 CPU 时），
+ * 容器里的 npm 安装、AI 助手等任务会因此莫名中断。这里检测开关状态，有 Shizuku 时一键关闭，
+ * 没有时给出照着做的手动步骤。
+ */
+@Composable
+private fun PhantomProcessCard(controller: DashboardController) {
+    if (!controller.phantomApplicable) return
+    LaunchedEffect(Unit) { controller.refreshPhantomState() }
+    var showSteps by remember { mutableStateOf(false) }
+    val state = controller.phantomState
+    val disabled = state == PhantomProcessGuard.State.DISABLED
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(vertical = 4.dp)) {
+            ListItem(
+                headlineContent = { Text("系统子进程限制") },
+                supportingContent = {
+                    Column {
+                        Text("Android 12 起，系统会把应用派生的进程限制在 32 个以内，持续占用 CPU 的也会被杀 —— npm 安装、AI 助手等任务会莫名中断。")
+                        Text(
+                            text = when {
+                                disabled -> "当前：已关闭"
+                                state == PhantomProcessGuard.State.RESTRICTING -> "当前：系统正在限制，建议关闭"
+                                state == null -> "当前：正在检测……"
+                                else -> "当前：未能检测（读取系统开关需要 Shizuku 授权）"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (state == PhantomProcessGuard.State.RESTRICTING) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                        )
+                    }
+                },
+            )
+            if (!disabled) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = {
+                            if (controller.shizukuGranted) controller.applyPhantomRemedy() else controller.requestShizukuForPhantom()
+                        },
+                        enabled = !controller.phantomBusy,
+                    ) { Text(if (controller.shizukuGranted) "一键关闭" else "授权 Shizuku 后关闭") }
+                    TextButton(onClick = { showSteps = !showSteps }) {
+                        Text(if (showSteps) "收起手动步骤" else "手动关闭")
+                    }
+                }
+            }
+            if (showSteps) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    controller.phantomManualSteps().forEach { Text("· $it", style = MaterialTheme.typography.bodySmall) }
+                }
+            }
         }
     }
 }
