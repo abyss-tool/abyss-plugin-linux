@@ -108,6 +108,32 @@ class TerminalEmulator(
     var title: String = ""
         private set
 
+    /**
+     * 终端对「查询类」序列的应答（光标位置 / 设备属性 / 窗口尺寸 / 状态），在 feed 内被调用，
+     * 由宿主把字符串写回 PTY。vim / less / zsh 主题等程序靠这些应答定位与探测终端，
+     * 没有应答时它们会等到超时才继续 —— 表现为「程序启动卡一下」。
+     */
+    var onResponse: ((String) -> Unit)? = null
+
+    /** 焦点事件模式（ESC[?1004h）：开启后视图在获得 / 失去焦点时发送 ESC[I / ESC[O。 */
+    var focusEventMode: Boolean = false
+        private set
+
+    /** 鼠标上报：0 关闭；1 普通点击（1000）；2 按钮事件拖动（1002）；3 任意移动（1003）。 */
+    var mouseTrackingMode: Int = 0
+        private set
+
+    /** SGR 扩展鼠标编码（ESC[?1006h）。 */
+    var sgrMouse: Boolean = false
+        private set
+
+    /** 每格的像素尺寸（供像素级窗口尺寸查询使用；由视图同步）。 */
+    var cellWidthPx: Int = 0
+    var cellHeightPx: Int = 0
+
+    /** 最近一次写入的可见字符（REP「重复上一字符」用）。 */
+    private var lastGraphicChar: Int = -1
+
     // ── 解析器状态 ──────────────────────────────────────────────────────
     private var state = State.GROUND
     private val params = IntArray(MAX_PARAMS)
@@ -150,7 +176,16 @@ class TerminalEmulator(
         bracketedPaste = false
         insertMode = false
         title = ""
+        focusEventMode = false
+        mouseTrackingMode = 0
+        sgrMouse = false
+        lastGraphicChar = -1
         state = State.GROUND
+    }
+
+    /** 视图获得 / 失去焦点时调用：程序开启了焦点事件模式才上报。 */
+    fun focusEvent(gained: Boolean) {
+        if (focusEventMode) onResponse?.invoke(if (gained) "${CSI}I" else "${CSI}O")
     }
 
     /** 面板「清屏」：清空屏幕与回滚历史，光标回到左上角（不改 SGR 状态）。 */
@@ -241,6 +276,7 @@ class TerminalEmulator(
                     state = State.GROUND
                 }
                 ESC -> state = State.OSC_ESC
+                CAN, SUB -> state = State.GROUND
                 else -> if (oscBuilder.length < MAX_OSC_CHARS) oscBuilder.append(code.toChar())
             }
             State.OSC_ESC -> {
@@ -308,6 +344,16 @@ class TerminalEmulator(
     }
 
     private fun csi(code: Int) {
+        if (code == ESC) {
+            // 序列中途又出现 ESC：放弃当前序列，从新序列重新开始（xterm 行为）
+            state = State.ESC
+            return
+        }
+        if (code == CAN || code == SUB) {
+            // CAN / SUB 直接取消序列
+            state = State.GROUND
+            return
+        }
         when {
             code in 0x30..0x39 -> {
                 val slot = paramCount - 1
@@ -338,6 +384,11 @@ class TerminalEmulator(
             privateMode(code)
             return
         }
+        if (privateMarker == '>'.code) {
+            // 次级设备属性：终端类型 0（VT100 系）、固件版本 95、0
+            if (code == 'c'.code && rawParam(0) <= 1) respond("${CSI}>0;95;0c")
+            return
+        }
         if (privateMarker != 0) return
         when (code.toChar()) {
             'A' -> moveCursor(-param(0, 1), 0)
@@ -357,6 +408,21 @@ class TerminalEmulator(
             'G', '`' -> setCursor(cursorRow, param(0, 1) - 1)
             'H', 'f' -> setCursor(param(0, 1) - 1, param(1, 1) - 1)
             'I' -> repeat(param(0, 1)) { tabForward() }
+            'Z' -> repeat(param(0, 1)) { tabBackward() }
+            'b' -> {
+                // REP：重复上一可见字符 N 次
+                val previous = lastGraphicChar
+                if (previous >= 0) repeat(param(0, 1)) { putChar(previous) }
+            }
+            'n' -> when (rawParam(0)) {
+                5 -> respond("${CSI}0n") // 状态正常
+                6 -> respond("${CSI}${cursorRow + 1};${cursorCol + 1}R") // 光标位置（1 起算）
+            }
+            'c' -> if (rawParam(0) <= 1) respond("${CSI}?1;2c") // DA：VT100 + 高级视频
+            't' -> when (rawParam(0)) {
+                14, 19 -> respond("${CSI}4;${rows * cellHeightPx};${cols * cellWidthPx}t") // 像素尺寸
+                18 -> respond("${CSI}8;${rows};${cols}t") // 字符尺寸
+            }
             'J' -> eraseInDisplay(rawParam(0))
             'K' -> eraseInLine(rawParam(0))
             'L' -> insertLines(param(0, 1))
@@ -378,6 +444,12 @@ class TerminalEmulator(
     }
 
     private fun privateMode(code: Int) {
+        if (code == 'n'.code && rawParam(0) == 6) {
+            // DECXCPR：带问号的光标位置应答
+            respond("${CSI}?${cursorRow + 1};${cursorCol + 1}R")
+            return
+        }
+        if (code == 'c'.code) return // CSI ? c：无标准应答
         val set = code == 'h'.code
         if (!set && code != 'l'.code) return
         for (index in 0 until paramCount) {
@@ -387,10 +459,26 @@ class TerminalEmulator(
                 7 -> autoWrap = set
                 25 -> cursorVisible = set
                 47, 1047, 1049 -> toggleAlternateScreen(set)
+                1000 -> mouseTrackingMode = if (set) 1 else 0
+                1002 -> mouseTrackingMode = if (set) 2 else 0
+                1003 -> mouseTrackingMode = if (set) 3 else 0
+                1004 -> focusEventMode = set
+                1006 -> sgrMouse = set
                 2004 -> bracketedPaste = set
                 else -> Unit
             }
         }
+    }
+
+    private fun respond(text: String) {
+        onResponse?.invoke(text)
+    }
+
+    /** 后退 N 个制表位。 */
+    private fun tabBackward() {
+        val previous = (cursorCol / TAB_WIDTH) * TAB_WIDTH
+        cursorCol = if (previous <= 0) 0 else previous - TAB_WIDTH
+        pendingWrap = false
     }
 
     private fun toggleAlternateScreen(set: Boolean) {
@@ -499,6 +587,11 @@ class TerminalEmulator(
                 p == 23 -> currentAttrs = currentAttrs and ATTR_ITALIC.inv()
                 p == 24 -> currentAttrs = currentAttrs and ATTR_UNDERLINE.inv()
                 p == 27 -> currentAttrs = currentAttrs and ATTR_INVERSE.inv()
+                p == 8 -> currentAttrs = currentAttrs or ATTR_INVISIBLE
+                p == 9 -> currentAttrs = currentAttrs or ATTR_STRIKE
+                p == 21 -> currentAttrs = currentAttrs or ATTR_UNDERLINE
+                p == 28 -> currentAttrs = currentAttrs and ATTR_INVISIBLE.inv()
+                p == 29 -> currentAttrs = currentAttrs and ATTR_STRIKE.inv()
                 p in 30..37 -> currentFg = p - 30
                 p == 38 -> index += consumeExtendedColor(index, foreground = true)
                 p == 39 -> currentFg = DEFAULT_FG
@@ -532,6 +625,7 @@ class TerminalEmulator(
 
     private fun putChar(code: Int) {
         if (isZeroWidth(code)) return
+        lastGraphicChar = code
         val wide = isWide(code)
         if (pendingWrap) {
             pendingWrap = false
@@ -716,6 +810,12 @@ class TerminalEmulator(
         const val ATTR_INVERSE = 4
         const val ATTR_ITALIC = 8
         const val ATTR_DIM = 16
+        const val ATTR_INVISIBLE = 32
+        const val ATTR_STRIKE = 64
+
+        private const val CAN = 0x18
+        private const val SUB = 0x1A
+        private const val CSI = "\u001b["
 
         /** 宽字符的续格（界面跳过不绘制）。 */
         const val WIDE_CONTINUATION = -2

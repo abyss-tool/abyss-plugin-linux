@@ -31,6 +31,10 @@ object EngineProbe {
      * @param sandboxSmokeOk 应用沙箱内"拉起引擎并执行一次 echo"是否成功
      * @param shizukuRunning Shizuku 服务端是否在运行
      * @param shizukuGranted 本插件是否已获得 Shizuku 授权
+     *
+     * 文案纪律：自检只能证明「沙箱内引擎没起来」，证明不了原因 —— 常见成因有 ROM 限制
+     * ptrace（ColorOS / MagicOS）、系统禁止执行应用数据目录内的程序等。这里不再把
+     * 「ptrace 被拦」写成既定事实，只陈述观察到的事实与下一步动作。
      */
     fun decide(
         sandboxSmokeOk: Boolean,
@@ -41,25 +45,25 @@ object EngineProbe {
             Level.SANDBOX,
             HOST_SANDBOX,
             CODE_OK,
-            "已在应用沙箱内建立 Linux 会话（PRoot 用户态，支持终端）",
+            "已在应用沙箱内建立 Linux 会话（支持交互终端）",
         )
         shizukuGranted -> Decision(
             Level.SHELL,
             HOST_SHELL,
             CODE_OK,
-            "应用沙箱内无法使用 ptrace，已改由 Shizuku 的 ADB shell 上下文运行（不支持交互终端）",
+            "应用沙箱内无法启动 Linux 引擎，已改由 Shizuku 的 ADB shell 身份运行（不支持交互终端，其余功能照常）",
         )
         !shizukuRunning -> Decision(
             Level.BLOCKED,
             "",
             CODE_SHIZUKU_NOT_RUNNING,
-            "本机应用沙箱内无法运行 Linux 会话，且 Shizuku 未运行：请先启动 Shizuku，再回到这里完成授权",
+            "应用沙箱内无法启动 Linux 引擎，且 Shizuku 未运行：请先启动 Shizuku，再回到这里完成授权",
         )
         else -> Decision(
             Level.BLOCKED,
             "",
             CODE_SHIZUKU_NOT_GRANTED,
-            "本机应用沙箱内无法运行 Linux 会话：请为本插件完成 Shizuku 授权（授予 Shizuku 权限）后重试",
+            "应用沙箱内无法启动 Linux 引擎：请为本插件完成 Shizuku 授权后重试",
         )
     }
 

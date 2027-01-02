@@ -2,8 +2,15 @@ package com.abyss.plugin.linux.runtime
 
 import android.app.Application
 import android.content.Context
+import android.os.ParcelFileDescriptor
+import android.os.PowerManager
+import android.os.SystemClock
+import android.provider.Settings
 import com.abyss.plugin.linux.asset.ApkMirror
 import com.abyss.plugin.linux.asset.BundledAssets
+import com.abyss.plugin.linux.asset.Distro
+import com.abyss.plugin.linux.asset.UbuntuBase
+import com.abyss.plugin.linux.asset.UbuntuMirror
 import com.abyss.plugin.linux.domain.proot.ExecRunner
 import com.abyss.plugin.linux.domain.proot.ProcessSpawner
 import com.abyss.plugin.linux.domain.proot.ProotDomain
@@ -26,8 +33,8 @@ import com.abyss.plugin.linux.shizuku.IShellService
 import com.abyss.plugin.linux.shizuku.ShellUserService
 import com.abyss.plugin.linux.shizuku.ShizukuBridge
 import java.io.File
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 运行时内核：载荷安装 → 宿主自检 → 会话表。进程内单例，由前台服务与面板共用。
@@ -50,8 +57,29 @@ internal class RuntimeKernel private constructor(private val app: Application) {
         set(value) {
             field = value
             prefs.mirror = value
-            installer.applyRepositories(ApkMirror.repositoriesFile(value))
+            installer.applyRepositories(distro, repositoriesFor(distro))
         }
+
+    /** 当前 Linux 发行版（持久化；Alpine 随包，Ubuntu 首次使用时下载）。 */
+    @Volatile
+    var distro: Distro = prefs.distro
+        private set
+
+    /** 安装进度（阶段文案 + 百分比），面板的安装提示实时显示；null = 没有安装在进行。 */
+    @Volatile
+    var installProgress: Pair<String, Int>? = null
+        private set
+
+    fun setDistro(value: Distro) {
+        prefs.distro = value
+        distro = value
+    }
+
+    /** 当前发行版 + 当前镜像对应的软件源配置文本。 */
+    fun repositoriesFor(value: Distro = distro): String = when (value) {
+        Distro.ALPINE -> ApkMirror.repositoriesFile(mirror)
+        Distro.UBUNTU -> UbuntuBase.sources(UbuntuMirror.forApkMirror(mirror))
+    }
 
     /** 自检时优先使用 Shizuku（默认先试应用沙箱；持久化）。 */
     @Volatile
@@ -60,6 +88,59 @@ internal class RuntimeKernel private constructor(private val app: Application) {
             field = value
             prefs.preferShell = value
         }
+
+    /** 息屏时保持 CPU 运行（持久化，默认关）：开启即持有部分唤醒锁，关闭即释放。 */
+    @Volatile
+    var keepAwake: Boolean = prefs.keepAwake
+        set(value) {
+            field = value
+            prefs.keepAwake = value
+            applyWakeLock()
+        }
+
+    init {
+        applyWakeLock()
+    }
+
+    /** 音量减键在终端里当 Ctrl 用（持久化，默认开）。 */
+    @Volatile
+    var volumeDownAsCtrl: Boolean = prefs.volumeDownAsCtrl
+        set(value) {
+            field = value
+            prefs.volumeDownAsCtrl = value
+        }
+
+    /**
+     * 子进程限制已关闭、但还在等重启生效。进程被系统回收后依然记得（持久化），
+     * 重启过一次就自动视为已生效（判定见 [PhantomProcessGuard.rebootPendingSince]）。
+     */
+    var phantomRebootPending: Boolean
+        get() = PhantomProcessGuard.rebootPendingSince(
+            remedyUptimeMs = prefs.phantomRemedyUptimeMs,
+            remedyWallMs = prefs.phantomRemedyWallMs,
+            nowUptimeMs = SystemClock.elapsedRealtime(),
+            nowWallMs = System.currentTimeMillis(),
+            remedyBootCount = prefs.phantomRemedyBootCount,
+            nowBootCount = bootCount(),
+        )
+        set(value) {
+            if (value) {
+                prefs.phantomRemedyUptimeMs = SystemClock.elapsedRealtime()
+                prefs.phantomRemedyWallMs = System.currentTimeMillis()
+                prefs.phantomRemedyBootCount = bootCount()
+            } else {
+                prefs.phantomRemedyUptimeMs = 0L
+                prefs.phantomRemedyWallMs = 0L
+                prefs.phantomRemedyBootCount = -1
+            }
+        }
+
+    /** 开机次数（Android 7.0 起有；个别设备读不到时为 -1）。 */
+    private fun bootCount(): Int =
+        runCatching { Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT) }.getOrDefault(-1)
+
+    private var wakeLock: PowerManager.WakeLock? = null
+    private val shellCommandCounter = AtomicInteger()
 
     /** 会话关闭后是否保留工作区文件（持久化）。 */
     @Volatile
@@ -75,6 +156,13 @@ internal class RuntimeKernel private constructor(private val app: Application) {
         set(value) {
             field = value
             prefs.fontSizeSp = value
+        }
+
+    /** 打开面板时播放启动动画。 */
+    var splashEnabled: Boolean = prefs.splashEnabled
+        set(value) {
+            field = value
+            prefs.splashEnabled = value
         }
 
     val pluginVersion: String by lazy {
@@ -135,9 +223,9 @@ internal class RuntimeKernel private constructor(private val app: Application) {
     }
 
     /** 重置运行环境：关闭全部会话并删除已解包的引擎与根文件系统（下次启动重新解包并校验）。 */
-    fun resetEnvironment() {
+    fun resetEnvironment(keepWorkspace: Boolean = false) {
         sessions.values.toList().forEach { it.shutdown("重置运行环境") }
-        paths.reset()
+        paths.reset(keepWorkspace)
         // ADB shell 宿主部署在 /data/local/tmp 的同一份载荷一并清理（不可用时静默跳过：
         // 该目录只在本机沙箱不可用时才会被创建）。
         runCatching { shellService()?.remove(ShellUserService.SHELL_BASE) }
@@ -172,7 +260,7 @@ internal class RuntimeKernel private constructor(private val app: Application) {
                     coldStartMs = UML_COLD_START_MS,
                 ),
             ),
-            assetsReady = paths.engineInstalled && paths.rootfsInstalled,
+            assetsReady = paths.engineInstalled && paths.rootfsInstalled(distro),
             shizukuState = shizukuState(),
             probeSummary = probe?.let { "${it.level.name}:${it.hostId}:${it.code}" } ?: "NOT_RUN",
             engineVersions = mapOf(
@@ -213,7 +301,8 @@ internal class RuntimeKernel private constructor(private val app: Application) {
     private fun installPayload(): Failure? {
         val engine = installer.ensureEngine()
         if (engine is PayloadInstaller.Install.Failed) return Failure(engine.code, engine.message)
-        val rootfs = installer.ensureRootfs(ApkMirror.repositoriesFile(mirror))
+        val rootfs = installer.ensureRootfs(distro, repositoriesFor()) { stage, percent -> installProgress = stage to percent }
+        installProgress = null
         if (rootfs is PayloadInstaller.Install.Failed) return Failure(rootfs.code, rootfs.message)
         return null
     }
@@ -237,6 +326,15 @@ internal class RuntimeKernel private constructor(private val app: Application) {
     private fun hostFor(decision: EngineProbe.Decision): RuntimeHost = when (decision.level) {
         EngineProbe.Level.SANDBOX -> SandboxRuntimeHost(paths)
         EngineProbe.Level.SHELL -> {
+            if (distro == Distro.UBUNTU) {
+                throw IllegalStateException(
+                    Diagnostic.of(
+                        code = "E_DISTRO_HOST_UNSUPPORTED",
+                        domain = RuntimeDomain.PROOT_USERLAND,
+                        action = "当前设备只能通过 Shizuku 启动引擎，而 Shizuku 执行方式暂不支持 Ubuntu；请在设置里切回 Alpine",
+                    ).machineHint,
+                )
+            }
             val service = shellService() ?: throw IllegalStateException(
                 Diagnostic.of(
                     code = "E_SHIZUKU_NOT_GRANTED",
@@ -266,11 +364,16 @@ internal class RuntimeKernel private constructor(private val app: Application) {
         )
     }
 
+    /**
+     * @param keepWorkspaceOnClose 会话关闭后是否保留工作区目录。面板自用会话恒为 true —— 工作区里是
+     *   用户导入的文件与编辑的脚本，不随界面关闭 / 旋转而消失；消费方会话沿用 [keepWorkspace] 设置。
+     */
     fun openSession(
         spec: SessionSpec,
         driverPackage: String,
         driverSigner: String,
         sessionId: String,
+        keepWorkspaceOnClose: Boolean = false,
     ): LinuxSessionImpl {
         // v3 契约族：经能力协商器裁决（域未实现 / 特性未提供 / 宿主 API 不足均给出带码人话），
         // 取代原先散落的两段硬编码判断；QEMU 沿用 v1 时代的错误码，消费方按码路由不受影响。
@@ -313,32 +416,103 @@ internal class RuntimeKernel private constructor(private val app: Application) {
             caller = { identities.current() },
             onClosed = {
                 sessions.remove(sessionId)
-                if (!keepWorkspace) host.releaseWorkspace(sessionId)
+                if (!keepWorkspace && !keepWorkspaceOnClose) host.releaseWorkspace(sessionId)
             },
         )
         sessions[sessionId] = session
         return session
     }
 
-    /** 面板自带终端用：以插件自己为 driver，每次打开一个新会话。 */
+    /**
+     * 面板自带终端 / 软件包 / 文件页共用的一条本地会话（以插件自己为 driver）。
+     *
+     * 会话 id 固定为 [LOCAL_SESSION_ID]：同一进程内重复打开直接复用既有会话，工作区目录
+     * 也随之稳定（`work/<id>`），用户导入的文件在面板关闭、旋转、重开后仍在原处。
+     * 此前每次都 `local-<随机串>`，再叠加「会话关闭即删工作区」，等于每次退出面板都清空文件。
+     */
     fun openLocalSession(): LinuxSessionImpl {
         val driver = identities.ownDriver()
         return openSession(
             spec = SessionSpec(requestedFeatures = SUPPORTED_FEATURES),
             driverPackage = driver.first,
             driverSigner = driver.second,
-            sessionId = "local-" + UUID.randomUUID().toString().substring(0, 8),
+            sessionId = LOCAL_SESSION_ID,
+            keepWorkspaceOnClose = true,
         )
     }
 
     fun shutdown() {
         sessions.values.toList().forEach { it.shutdown("服务停止") }
+        releaseWakeLock()
         ShizukuBridge.release()
+    }
+
+    /** 按开关持有 / 释放部分唤醒锁（只保持 CPU 运行，不点亮屏幕）。 */
+    private fun applyWakeLock() {
+        if (!keepAwake) {
+            releaseWakeLock()
+            return
+        }
+        val lock = wakeLock ?: app.getSystemService(PowerManager::class.java)
+            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AbyssLinux:runtime")
+            ?.apply { setReferenceCounted(false) }
+            ?.also { wakeLock = it }
+            ?: return
+        if (!lock.isHeld) lock.acquire()
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { lock -> runCatching { if (lock.isHeld) lock.release() } }
+        wakeLock = null
+    }
+
+    /**
+     * 以 Shizuku 的 shell 身份执行一条宿主命令并返回标准输出；Shizuku 未授权 / 服务连不上 /
+     * 命令失败 → null。阻塞调用，须在工作线程执行。`settings`、`device_config` 这类系统开关
+     * 只有 shell 身份能改，所以经这里执行。
+     */
+    fun runShellCommand(argv: List<String>, timeoutMs: Long = SHELL_COMMAND_TIMEOUT_MS): String? {
+        val service = shellService() ?: return null
+        val base = ShellUserService.SHELL_BASE
+        runCatching { service.mkdir("$base/run") }
+        val pipe = ParcelFileDescriptor.createPipe()
+        val pid = service.run(
+            argv.toTypedArray(),
+            arrayOf("PATH=/system/bin"),
+            "",
+            "$base/run/pid-sys-${shellCommandCounter.incrementAndGet()}",
+            ShellUserService.devNull(),
+            pipe[1],
+            ShellUserService.devNull(),
+        )
+        runCatching { pipe[1].close() }
+        if (pid <= 0) {
+            runCatching { pipe[0].close() }
+            return null
+        }
+        val watchdog = Thread {
+            runCatching {
+                Thread.sleep(timeoutMs)
+                service.kill(pid)
+            }
+        }.apply { isDaemon = true; start() }
+        val output = runCatching {
+            ParcelFileDescriptor.AutoCloseInputStream(pipe[0]).use { it.readBytes().toString(Charsets.UTF_8) }
+        }.getOrDefault("")
+        val code = runCatching { service.waitFor(pid) }.getOrDefault(-1)
+        watchdog.interrupt()
+        return if (code == 0) output else null
     }
 
     companion object {
         const val HOST_API = HostContractActions.RUNTIME_HOST_API
+
+        /** 面板自用本地会话的固定 id（工作区 `work/<id>` 随之稳定，跨面板重开保留）。 */
+        const val LOCAL_SESSION_ID = "local-panel"
         const val PROBE_TIMEOUT_SEC = 20
+
+        /** 宿主命令（读 / 改系统开关）的超时：这些命令本身应瞬时返回。 */
+        const val SHELL_COMMAND_TIMEOUT_MS: Long = 10_000L
         const val PROOT_COLD_START_MS = 8000
 
         /** 冷启动预期的单一事实源（收口 v1 时代 `20000 vs 180000` 的口径矛盾，DS §2.3）。 */

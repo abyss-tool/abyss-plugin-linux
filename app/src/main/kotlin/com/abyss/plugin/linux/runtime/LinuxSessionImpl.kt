@@ -256,13 +256,16 @@ internal class LinuxSessionImpl(
     }
 
     override fun openPtyFd(cols: Int, rows: Int, grant: SessionGrantData?): PtyHandleData {
-        authorize(grant, Feature.PTY)
-        requireState(SessionGate.Op.PTY)
+        // 宿主能力判定先于特性授权：ADB shell 宿主不提供 PTY 时，会话根本不会被授予 PTY 特性，
+        // 若先走 authorize() 会报成「E_FEATURE_UNSUPPORTED 未授予特性」，消费方按码路由时
+        // 认不出这是「宿主不支持、应降级为单命令模式」（面板终端曾因此陷入重连循环）。
         if (!host.supportsPty) {
             throw IllegalStateException(
                 Diagnostic.of("E_PTY_UNSUPPORTED", RuntimeDomain.PROOT_USERLAND, "当前执行宿主不支持交互终端").machineHint,
             )
         }
+        authorize(grant, Feature.PTY)
+        requireState(SessionGate.Op.PTY)
         if (closed.get()) throw IllegalStateException("[E_SESSION_CLOSED] 会话已关闭")
         // 交互式 shell：根文件系统里装了 bash 就用 bash，否则用 busybox ash；两者都以
         // 登录方式启动（读取 /etc/profile 与 ~/.profile，提示符 / PATH 与终端习惯一致）。
@@ -274,10 +277,13 @@ internal class LinuxSessionImpl(
             binds = listOf(ProotDomain.Bind(workspaceDir, WORKSPACE_GUEST, readOnly = false)),
             command = listOf(shell, "-l"),
         )
+        // HOME 指向会话工作区：这是用户唯一「看得见」的目录（面板文件页 / readFile /
+        // writeFile 都以它为根），`cd ~` 与点文件落在工作区里而不是不可见的 /root。
         val env = ProotDomain.toEnvList(
             ProotDomain.sessionEnv(
                 mapOf(
                     "TERM" to "xterm-256color",
+                    "HOME" to WORKSPACE_GUEST,
                     "PS1" to "\\$ ",
                 ),
             ) + ProotDomain.engineEnv(host.prootTmpDir()),

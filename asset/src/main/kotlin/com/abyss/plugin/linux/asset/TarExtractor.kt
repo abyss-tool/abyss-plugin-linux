@@ -51,9 +51,47 @@ object TarExtractor {
     private const val MODE_EXEC = 0x40
 
     /**
-     * 把 gzip 压缩的 tar 流解到 [targetDir]。整包哈希由调用方在流上另算，
-     * 本函数只负责"解出来的东西不许跑出 [targetDir]"。
+     * 把 gzip 压缩的 tar 流解到 [targetDir]。整包哈希由调用方另行计算
+     * （见 [VerifiedPayload.stage]：先校验后解包），本函数只负责"解出来的东西不许跑出 [targetDir]"。
+     *
+     * 流的归属：[input] 属于调用方 —— 这里只关闭 gzip 解压器自身，**不**级联关闭 [input]
+     * （Android 的 AssetInputStream 关闭后再读会抛异常，调用方可能还要在同一条流上收尾）。
      */
+    /**
+     * 按文件头自动识别归档形态并解包：gzip 压缩流（`1f 8b`）走 gzip，否则按 POSIX tar
+     * （第 257 字节起是 `ustar`）直接读；两者都不是 → IOException。
+     *
+     * 线上发布包里的根文件系统曾是**未压缩的 tar**（由 APK 自身压缩），而这里原先一律先按
+     * gzip 解压，真机首装必然报「Not in GZIP format」—— 形态由构建 / 发布管线决定，解包端
+     * 必须两种都认，完整性另由整包摘要把关。
+     */
+    fun extractAuto(
+        input: InputStream,
+        targetDir: File,
+        maxEntries: Int = DEFAULT_MAX_ENTRIES,
+        maxBytes: Long = DEFAULT_MAX_BYTES,
+    ): Stats {
+        if (!targetDir.isDirectory && !targetDir.mkdirs()) {
+            throw IOException("无法创建解包目录：$targetDir")
+        }
+        val pushback = java.io.PushbackInputStream(input, TAR_MAGIC_OFFSET + TAR_MAGIC.size)
+        val head = ByteArray(TAR_MAGIC_OFFSET + TAR_MAGIC.size)
+        var filled = 0
+        while (filled < head.size) {
+            val count = pushback.read(head, filled, head.size - filled)
+            if (count < 0) break
+            filled += count
+        }
+        pushback.unread(head, 0, filled)
+        val isGzip = filled >= 2 && head[0] == GZIP_MAGIC[0] && head[1] == GZIP_MAGIC[1]
+        val isTar = filled >= head.size && head.copyOfRange(TAR_MAGIC_OFFSET, head.size).contentEquals(TAR_MAGIC)
+        return when {
+            isGzip -> extractGzip(pushback, targetDir, maxEntries, maxBytes)
+            isTar -> read(pushback, targetDir.canonicalFile, maxEntries, maxBytes)
+            else -> throw IOException("无法识别的归档格式（既不是 gzip 也不是 tar）")
+        }
+    }
+
     fun extractGzip(
         input: InputStream,
         targetDir: File,
@@ -64,12 +102,17 @@ object TarExtractor {
             throw IOException("无法创建解包目录：$targetDir")
         }
         val root = targetDir.canonicalFile
-        val gzip = GZIPInputStream(input, 64 * 1024)
+        val gzip = GZIPInputStream(NonClosingInputStream(input), 64 * 1024)
         try {
             return read(gzip, root, maxEntries, maxBytes)
         } finally {
             runCatching { gzip.close() }
         }
+    }
+
+    /** 只透传读取、忽略 close 的包装：让 gzip 解压器能释放自身而不关掉调用方的流。 */
+    private class NonClosingInputStream(input: InputStream) : java.io.FilterInputStream(input) {
+        override fun close() = Unit
     }
 
     private fun read(input: InputStream, root: File, maxEntries: Int, maxBytes: Long): Stats {
@@ -337,4 +380,8 @@ object TarExtractor {
         }
         return path to link
     }
+
+    private val GZIP_MAGIC = byteArrayOf(0x1f.toByte(), 0x8b.toByte())
+    private const val TAR_MAGIC_OFFSET = 257
+    private val TAR_MAGIC = "ustar".toByteArray(Charsets.US_ASCII)
 }
