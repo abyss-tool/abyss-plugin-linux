@@ -9,7 +9,7 @@ private object Scripts {
         internal val SCRIPT_PREAMBLE: String = """
             export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
             export HOME="${'$'}{HOME:-/workspace}"
-        """.trimIndent()
+        """.trimIndent() + "\n"
 
         internal val SCRIPT_TOOLS: String = """
             apk add --no-progress curl xz libstdc++
@@ -163,6 +163,10 @@ private object Scripts {
             echo "npm 源已切换为官方源"
         """.trimIndent()
 
+        internal val APT_CACHE_CLEAN: String = """
+            apt-get clean
+        """.trimIndent()
+
         internal val APK_CACHE_CLEAN: String = """
             apk cache clean
         """.trimIndent()
@@ -292,7 +296,8 @@ internal object SuiteCatalog {
         PkgCommands.of(distro).checkInstalled(forDistro(distro).flatMap { it.packages }.distinct())
 
     /** 清理 apk 下载缓存（/var/cache/apk 里的 .apk 文件），不改动已安装的软件。 */
-    val cacheCleanScript: String get() = Scripts.SCRIPT_PREAMBLE + Scripts.APK_CACHE_CLEAN
+    fun cacheCleanScript(distro: Distro): String =
+        Scripts.SCRIPT_PREAMBLE + if (distro == Distro.ALPINE) Scripts.APK_CACHE_CLEAN else Scripts.APT_CACHE_CLEAN
 }
 
 /**

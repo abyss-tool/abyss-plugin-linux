@@ -85,7 +85,8 @@ class SuiteCatalogTest {
         assertEquals(SuiteCatalog.suites.flatMap { it.packages }.distinct(), SuiteCatalog.checkArgv(Distro.ALPINE).drop(3))
         assertEquals(SuiteCatalog.ubuntuSuites.flatMap { it.packages }.distinct(), SuiteCatalog.checkArgv(Distro.UBUNTU).drop(3))
         assertEquals(9, SuiteCatalog.forDistro(Distro.UBUNTU).size)
-        assertTrue(SuiteCatalog.cacheCleanScript.contains("apk cache clean"))
+        assertTrue(SuiteCatalog.cacheCleanScript(Distro.ALPINE).contains("\napk cache clean"))
+        assertTrue(SuiteCatalog.cacheCleanScript(Distro.UBUNTU).contains("\napt-get clean"))
         assertTrue(DeployCatalog.npmRegistryScript(mirror = true).contains("registry.npmmirror.com"))
         assertTrue(DeployCatalog.npmRegistryScript(mirror = false).contains("registry.npmjs.org"))
     }
@@ -116,6 +117,11 @@ class SuiteCatalogTest {
         scripts.forEach { script ->
             assertTrue(script.startsWith("export PATH="))
             assertTrue(script.contains("export HOME="))
+            // 前导之后必须换行：此前前导末尾没有换行，与后面的命令粘成一行（export HOME=...apk add），
+            // 所有部署在第一步就失败；此断言钉死这一缺陷
+            assertTrue("前导之后要换行：$script", script.contains("\nexport HOME="))
+            assertTrue("前导之后要另起一行：$script", Regex("export HOME=[^\\n]*\\n\\S").containsMatchIn(script))
+            assertTrue(script.lines().size >= 3)
             assertFalse("不应依赖 GitHub 下载：$script", script.contains("github.com"))
         }
     }
