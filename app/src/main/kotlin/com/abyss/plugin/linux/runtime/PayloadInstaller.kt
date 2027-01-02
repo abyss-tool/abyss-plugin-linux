@@ -14,6 +14,18 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
+/** 根文件系统标记文件的内容：发行版 + 镜像摘要，二者任一变化都视为需要重装。 */
+private fun rootfsStampOf(distro: Distro): String = when (distro) {
+    Distro.ALPINE -> "${distro.id}:${BundledAssets.ROOTFS_SHA256}"
+    Distro.UBUNTU -> "${distro.id}:${UbuntuBase.SHA256}"
+}
+
+/** 软件源配置文件在容器内的路径。 */
+private fun repositoriesPath(distro: Distro): String = when (distro) {
+    Distro.ALPINE -> "etc/apk/repositories"
+    Distro.UBUNTU -> "etc/apt/sources.list.d/ubuntu.sources"
+}
+
 /** 应用私有目录内的运行时布局（filesDir 下）。 */
 internal class RuntimePaths(private val base: File) {
     val engine: File = File(base, "engine/proot")
@@ -47,18 +59,6 @@ internal class RuntimePaths(private val base: File) {
  * 从镜像站下载基础镜像（支持断点续传，校验钉死的摘要后才解包）。
  */
 internal class PayloadInstaller(private val context: Context, private val paths: RuntimePaths) {
-
-    /** 根文件系统标记文件的内容：发行版 + 镜像摘要，二者任一变化都视为需要重装。 */
-    private fun rootfsStampOf(distro: Distro): String = when (distro) {
-        Distro.ALPINE -> "${distro.id}:${BundledAssets.ROOTFS_SHA256}"
-        Distro.UBUNTU -> "${distro.id}:${UbuntuBase.SHA256}"
-    }
-
-    /** 软件源配置文件在容器内的路径。 */
-    private fun repositoriesPath(distro: Distro): String = when (distro) {
-        Distro.ALPINE -> "etc/apk/repositories"
-        Distro.UBUNTU -> "etc/apt/sources.list.d/ubuntu.sources"
-    }
 
     sealed class Install {
         data object Ready : Install()
