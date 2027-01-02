@@ -540,8 +540,8 @@ class TerminalView(context: Context) : View(context) {
             anchorView = this@TerminalView
             setAdapter(ArrayAdapter(context, android.R.layout.simple_list_item_1, items))
             isModal = true
-            this.x = x.toInt()
-            this.y = y.toInt()
+            setX(x.toInt())
+            setY(y.toInt())
         }
         popup.setOnItemClickListener { _, _, position, _ ->
             popup.dismiss()
