@@ -40,8 +40,11 @@ internal class RuntimePaths(private val base: File) {
         get() = engine.isFile && engine.canExecute() && engineStamp.isFile
 
     /** 根文件系统是否已是该发行版（标记文件记录发行版与镜像摘要）。 */
-    fun rootfsInstalled(distro: Distro): Boolean =
-        rootfsStamp.isFile && rootfsStamp.readText().trim() == rootfsStampOf(distro)
+    fun rootfsInstalled(distro: Distro): Boolean {
+        val stamp = if (rootfsStamp.isFile) rootfsStamp.readText().trim() else return false
+        // 旧版标记只写摘要：对 Alpine 仍然认可，避免升级后无谓地重装一次
+        return stamp == rootfsStampOf(distro) || (distro == Distro.ALPINE && stamp == BundledAssets.ROOTFS_SHA256)
+    }
 
     /**
      * 重置：删除已解包的引擎、根文件系统、会话工作区与探测临时目录。
