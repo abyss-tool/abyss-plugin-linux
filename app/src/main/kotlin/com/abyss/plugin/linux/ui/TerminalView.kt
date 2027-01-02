@@ -540,9 +540,9 @@ class TerminalView(context: Context) : View(context) {
         popup.anchorView = this@TerminalView
         popup.setAdapter(ArrayAdapter(context, android.R.layout.simple_list_item_1, items))
         popup.isModal = true
-        // 显式以弹窗为接收者调用：在 apply {} 里会解析到外层 View.setX(Float)
-        popup.setX(x.toInt())
-        popup.setY(y.toInt())
+        // 弹窗锚定在本视图上，偏移量即触点位置
+        popup.setHorizontalOffset(x.toInt())
+        popup.setVerticalOffset(y.toInt())
         popup.setOnItemClickListener { _, _, position, _ ->
             popup.dismiss()
             when (position) {
