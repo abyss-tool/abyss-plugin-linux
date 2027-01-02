@@ -104,7 +104,11 @@ class LinuxCommandsTest {
 
     @Test
     fun `冒烟与 ldd 模板（E2E-01 与 C-1 门禁）`() {
-        assertEquals(listOf(listOf("echo", "ok"), listOf("apk", "--version")), LinuxCommands.smokeTestArgv())
+        // 自检命令与发行版无关（Alpine 与 Ubuntu 都有 /etc/os-release），不再依赖 apk
+        assertEquals(
+            listOf(listOf("echo", "ok"), listOf("/bin/sh", "-c", "test -r /etc/os-release")),
+            LinuxCommands.smokeTestArgv(),
+        )
         assertEquals(
             listOf("ldd", "toolchains/aapt2"),
             LinuxCommands.toolchainLddCheckArgv("toolchains/aapt2"),
